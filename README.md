@@ -18,6 +18,7 @@
 - **Drawings are files**: saved automatically about 1 second after each change in the `diagrams/` folder,
   so you can back them up or sync them like any other files.
 - **Diagrams panel**: browse, search, rename, create and delete drawings (deleted files go to `diagrams/.trash`).
+- **Version history**: earlier versions of every drawing are kept automatically, with a preview and one-click restore.
 - **Mermaid support**: drop in a `.mmd` file and it becomes an editable drawing.
 - **Claude Code integration** (optional): ask Claude Code to draw a diagram and it appears live in Sawarni.
 
@@ -146,6 +147,19 @@ On GNOME, if the Desktop icon doesn't open, right-click it and choose **Allow La
 - Your shape library is saved in `diagrams/.library.excalidrawlib`.
 - Everything works offline, except **Browse libraries** (which uses libraries.excalidraw.com).
 
+## Version history
+
+Sawarni keeps earlier versions of each drawing in `diagrams/.history/`:
+
+- **Automatically**: a version is kept at most every 5 minutes while you draw, and always before Claude Code
+  (or any other program using the API) changes a drawing.
+- **By hand**: click **Save a version now** in the history panel before a big change.
+- **Open it**: hover a drawing in the **Diagrams** panel and click the clock icon, or use **Menu → Version history**.
+  Click a version to see a preview, then **Restore this version**. What you had before the restore is kept too, so a restore can be undone.
+
+The newest 50 versions of each drawing are kept. Deleting a drawing moves its history to `diagrams/.trash` along with it.
+To change the defaults, set `SNAPSHOT_MINUTES` or `MAX_VERSIONS` as environment variables before starting.
+
 ## Updating
 
 - **Git:** in the Sawarni folder, run `git pull`.
@@ -166,6 +180,13 @@ If you use [Claude Code](https://claude.com/claude-code), it can draw diagrams s
 Claude Code writes the diagram into `diagrams/`, it appears in your window, and Claude Code checks a rendered
 preview and fixes the layout. Untick **"Open diagrams from Claude Code automatically"** in the Diagrams panel
 if you don't want it to switch your view. API details: [claude-skill/sawarni/SKILL.md](claude-skill/sawarni/SKILL.md).
+
+## Security
+
+Sawarni's server only listens on your own computer (`127.0.0.1`), so other devices on your network can't reach it.
+Websites open in your browser also run on your computer, so the server additionally refuses any request that comes
+from another website (checked with the browser's `Origin`, `Sec-Fetch-Site` and `Host` headers). Only Sawarni's own
+window and local tools such as Claude Code or `curl` can read or change your drawings. Refused requests are listed in `server.log`.
 
 ## Troubleshooting
 

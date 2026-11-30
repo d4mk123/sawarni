@@ -12,6 +12,7 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./studio.css";
+import HistoryPanel from "./History.jsx";
 import {
   CLIENT_ID, api, ext, baseName, EMPTY_SCENE, sceneFromText, renderPreview, renderPreviewFor, uniqueName, timeAgo,
 } from "./scene.js";
@@ -37,6 +38,10 @@ const icons = {
   bot: <Icon d={<><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 8V4" /><circle cx="9" cy="14" r="1" /><circle cx="15" cy="14" r="1" /></>} />,
   pencil: <Icon size={14} d={<><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></>} />,
   trash: <Icon size={14} d={<><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M6 6l1 14h10l1-14" /></>} />,
+  clock: <Icon d={<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>} />,
+  clockSm: <Icon size={14} d={<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>} />,
+  back: <Icon size={14} d={<path d="m15 18-6-6 6-6" />} />,
+  restore: <Icon d={<><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /></>} />,
 };
 const KIND_BADGE = { ".mmd": "Mermaid", ".json": "JSON" };
 
@@ -69,6 +74,9 @@ export default function App() {
   const [docked, setDocked] = useState(() => LS.get("docked", true));
   const [filter, setFilter] = useState("");
   const [error, setError] = useState(null);
+  const [historyFor, setHistoryFor] = useState(null);
+  const historyForRef = useRef(null);
+  useEffect(() => { historyForRef.current = historyFor; }, [historyFor]);
 
   const initialData = useMemo(() => ({ appState: { theme: LS.get("theme", "light"), viewBackgroundColor: "#ffffff" } }), []);
   const apiRef = useRef(null);
@@ -214,12 +222,14 @@ export default function App() {
     const res = await api.rename(name, /\.(excalidraw|mmd|json)$/i.test(to) ? to : to + ext(name));
     if (!res.ok) { window.alert(res.error || "Rename failed"); return; }
     if (currentRef.current === name) setCurrentFile(res.name);
+    if (historyForRef.current === name) setHistoryFor(res.name);
     refreshList();
   }, [refreshList]);
 
   const trashDiagram = useCallback(async (name) => {
     if (!window.confirm(`Move "${name}" to the trash folder (diagrams/.trash)?`)) return;
     await api.trash(name);
+    if (historyForRef.current === name) setHistoryFor(null);
     if (currentRef.current === name) {
       loading.current = true;
       apiRef.current.resetScene();
@@ -262,7 +272,12 @@ export default function App() {
       if (ev.type === "hello") return;
       await refreshList();
       if (ev.type === "open") return openDiagram(ev.name, { reason: "Opened by Claude Code" });
+      if (ev.type === "renamed" && historyForRef.current === ev.from) setHistoryFor(ev.to);
       if (ev.type === "renamed" && currentRef.current === ev.from) return setCurrentFile(ev.to);
+      if (ev.type === "changed" && ev.source === "restore") {
+        if (ev.name === currentRef.current) return openDiagram(ev.name, { fit: false, reason: "Restored an earlier version" });
+        return renderPreviewFor(ev.name).then(refreshList);
+      }
       if (ev.type === "removed" && currentRef.current === ev.name) return say("This file was moved or deleted on disk", "error");
       if (ev.type !== "changed" || ev.source === CLIENT_ID) return;
       if (ev.name === currentRef.current) {
@@ -302,6 +317,13 @@ export default function App() {
   useHandleLibrary({ excalidrawAPI, adapter: libraryAdapter });
 
   const shown = files.filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()));
+  const showHistory = useCallback(async (name) => {
+    if (!name) return;
+    excalidrawAPI?.toggleSidebar({ name: SIDEBAR, force: true });
+    if (name !== currentRef.current) await openDiagram(name);
+    setHistoryFor(name);
+  }, [excalidrawAPI, openDiagram]);
+  const historyFile = historyFor && files.find((f) => f.name === historyFor);
 
   return (
     <div className="studio">
@@ -329,6 +351,7 @@ export default function App() {
         <MainMenu>
           <MainMenu.Item icon={icons.plus} onSelect={() => newDiagram()}>New diagram</MainMenu.Item>
           <MainMenu.Item icon={icons.upload} onSelect={() => importInput.current.click()}>Import file…</MainMenu.Item>
+          {current && <MainMenu.Item icon={icons.clock} onSelect={() => showHistory(current)}>Version history</MainMenu.Item>}
           <MainMenu.DefaultItems.SaveAsImage />
           <MainMenu.DefaultItems.Export />
           <MainMenu.DefaultItems.SearchMenu />
@@ -369,6 +392,16 @@ export default function App() {
             <div className="sb-title">Diagrams <span className="count">{files.length}</span></div>
           </Sidebar.Header>
           <div className="sb-body">
+            {historyFor ? (
+              <HistoryPanel
+                name={historyFor}
+                revision={historyFile ? `${historyFile.mtime}-${historyFile.versions}` : ""}
+                icons={icons}
+                say={say}
+                onBack={() => setHistoryFor(null)}
+                onBeforeRestore={async () => { if (saveTimer.current) await saveNow(); }}
+              />
+            ) : (<>
             <div className="sb-actions">
               <button className="sb-new" onClick={() => newDiagram()}>{icons.plus} New</button>
               <input className="sb-search" placeholder="Search…" value={filter} onChange={(e) => setFilter(e.target.value)} />
@@ -398,12 +431,14 @@ export default function App() {
                     </div>
                   </div>
                   <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+                    <button title="Version history" onClick={() => showHistory(f.name)}>{icons.clockSm}</button>
                     <button title="Rename" onClick={() => renameDiagram(f.name)}>{icons.pencil}</button>
                     <button title="Move to trash" onClick={() => trashDiagram(f.name)}>{icons.trash}</button>
                   </div>
                 </li>
               ))}
             </ul>
+            </>)}
           </div>
         </Sidebar>
       </Excalidraw>

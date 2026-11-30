@@ -33,7 +33,7 @@ When the user edits a `.mmd` diagram, their edits are saved to `name.excalidraw`
 
 ## 3. Write the diagram
 
-Either write the file directly into `diagramsDir` (from `/api/status`), or use the API:
+Use the API (preferred: the user's previous version is then kept in the diagram's version history), or write the file directly into `diagramsDir` (from `/api/status`):
 
 ```bash
 # Mermaid
@@ -119,5 +119,12 @@ curl -s -o preview.png http://localhost:5000/api/diagrams/system-architecture.ex
 | POST | `/api/open/<name>` | Show a diagram in the user's browser |
 | POST | `/api/diagrams/<name>/rename` | Body `{"to":"new-name"}` |
 | DELETE | `/api/diagrams/<name>` | Moves to `diagrams/.trash`. Only do this when the user asks. |
+| GET | `/api/diagrams/<name>/history` | List earlier versions (`id`, `time`, `size`), newest first |
+| GET | `/api/diagrams/<name>/history/<id>` | Read an earlier version |
+| POST | `/api/diagrams/<name>/history` | Save the current state as a version |
+| POST | `/api/diagrams/<name>/history/<id>/restore` | Restore a version (the current state is kept as a version first). Only when the user asks. |
+
+Requests must go to `localhost` or `127.0.0.1`. The server refuses requests that come from other websites, so call it from a
+tool like `curl`, not from a web page.
 
 When you finish, tell the user the diagram name and that it's open at http://localhost:5000.

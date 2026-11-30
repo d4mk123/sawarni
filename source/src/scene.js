@@ -34,7 +34,32 @@ export const api = {
   putPreview: (name, blob) => fetch(`/api/diagrams/${encodeURIComponent(name)}/preview.png`, { method: "PUT", body: blob }),
   putStatus: (name, status) =>
     fetch(`/api/diagrams/${encodeURIComponent(name)}/status`, { method: "PUT", body: JSON.stringify(status) }),
+  // version history
+  history: (name) => fetch(`/api/diagrams/${encodeURIComponent(name)}/history`).then((r) => r.json()),
+  saveVersion: (name) => fetch(`/api/diagrams/${encodeURIComponent(name)}/history`, { method: "POST" }).then((r) => r.json()),
+  readVersion: (name, id) =>
+    fetch(`/api/diagrams/${encodeURIComponent(name)}/history/${encodeURIComponent(id)}`).then((r) => {
+      if (!r.ok) throw new Error(`Could not load this version (${r.status})`);
+      return r.text();
+    }),
+  restoreVersion: (name, id) =>
+    fetch(`/api/diagrams/${encodeURIComponent(name)}/history/${encodeURIComponent(id)}/restore`, { method: "POST" }).then((r) => r.json()),
 };
+
+/** Render an old version of a diagram to a PNG object URL (for the history panel). */
+export async function versionImage(name, id) {
+  const scene = await sceneFromText(name, await api.readVersion(name, id));
+  const elements = scene.elements.filter((e) => !e.isDeleted);
+  if (!elements.length) return { url: null, count: 0 };
+  const blob = await exportToBlob({
+    elements,
+    files: scene.files || {},
+    mimeType: "image/png",
+    exportPadding: 16,
+    appState: { exportBackground: true, viewBackgroundColor: scene.background || "#ffffff", exportWithDarkMode: false, exportScale: 1 },
+  });
+  return { url: URL.createObjectURL(blob), count: elements.length };
+}
 
 export const EMPTY_SCENE = () =>
   JSON.stringify(

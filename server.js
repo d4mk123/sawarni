@@ -10,11 +10,33 @@ const APP = path.join(ROOT, "app");
 const DIAGRAMS = path.resolve(process.env.DIAGRAMS_DIR || path.join(ROOT, "diagrams"));
 const PREVIEWS = path.join(DIAGRAMS, ".previews");
 const TRASH = path.join(DIAGRAMS, ".trash");
+const HISTORY = path.join(DIAGRAMS, ".history");
 const LIBRARY = path.join(DIAGRAMS, ".library.excalidrawlib");
 const PORT = Number(process.env.PORT || process.argv[2] || 5000);
 const EXTS = [".excalidraw", ".mmd", ".json"];
+// Version history: while you draw, keep a snapshot at most every SNAPSHOT_MINUTES; keep the newest MAX_VERSIONS per diagram.
+const SNAPSHOT_MINUTES = Number(process.env.SNAPSHOT_MINUTES || 5);
+const MAX_VERSIONS = Number(process.env.MAX_VERSIONS || 50);
 
-for (const d of [DIAGRAMS, PREVIEWS, TRASH]) fs.mkdirSync(d, { recursive: true });
+for (const d of [DIAGRAMS, PREVIEWS, TRASH, HISTORY]) fs.mkdirSync(d, { recursive: true });
+
+// ---------- security ----------
+// The server only listens on 127.0.0.1, but websites open in your browser run on this computer too.
+// 1. Host check: only answer requests addressed to localhost (blocks DNS-rebinding attacks).
+// 2. Origin / Sec-Fetch-Site check: the API only accepts requests from Sawarni's own page or from
+//    non-browser tools such as curl and Claude Code (they send no Origin), never from other websites.
+const LOCAL_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
+const LOCAL_ORIGINS = new Set([...LOCAL_HOSTS].map((h) => `http://${h}`));
+function rejectReason(req, isApi) {
+  const host = String(req.headers.host || "").toLowerCase();
+  if (!LOCAL_HOSTS.has(host)) return "unknown host";
+  if (!isApi) return null;
+  const origin = req.headers.origin;
+  if (origin !== undefined && !LOCAL_ORIGINS.has(String(origin).toLowerCase())) return "cross-origin request";
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && site !== "none") return "cross-site request";
+  return null;
+}
 
 const TYPES = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
@@ -60,6 +82,35 @@ const statusFile = (name) => path.join(PREVIEWS, name + ".status.json");
 function readStatus(name) {
   try { return JSON.parse(fs.readFileSync(statusFile(name), "utf8")); } catch { return null; }
 }
+// ---------- version history: diagrams/.history/<diagram name>/<timestamp><ext> ----------
+const historyDir = (name) => path.join(HISTORY, name);
+const VERSION_ID = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z(-\d+)?\.(excalidraw|mmd|json)$/;
+function listVersions(name) {
+  let ids = [];
+  try { ids = fs.readdirSync(historyDir(name)).filter((f) => VERSION_ID.test(f)); } catch { return []; }
+  return ids
+    .map((id) => { const st = fs.statSync(path.join(historyDir(name), id)); return { id, time: st.mtimeMs, size: st.size }; })
+    .sort((a, b) => b.time - a.time || (a.id < b.id ? 1 : -1));
+}
+/** Copy the diagram's current content into its history. `force` skips the "at most every N minutes" rule. */
+function snapshot(name, { force = false } = {}) {
+  const file = path.join(DIAGRAMS, name);
+  if (!fs.existsSync(file)) return null;
+  const versions = listVersions(name);
+  const data = fs.readFileSync(file);
+  if (versions.length) {
+    const newest = versions[0];
+    if (!force && Date.now() - newest.time < SNAPSHOT_MINUTES * 60000) return null;
+    if (newest.size === data.length && fs.readFileSync(path.join(historyDir(name), newest.id)).equals(data)) return null; // unchanged
+  }
+  fs.mkdirSync(historyDir(name), { recursive: true });
+  let id = new Date().toISOString().replace(/[:.]/g, "-") + path.extname(name);
+  for (let i = 2; fs.existsSync(path.join(historyDir(name), id)); i++) id = id.replace(/(-\d+)?(\.[a-z]+)$/, `-${i}$2`);
+  fs.writeFileSync(path.join(historyDir(name), id), data);
+  for (const old of listVersions(name).slice(MAX_VERSIONS)) { try { fs.unlinkSync(path.join(historyDir(name), old.id)); } catch {} }
+  return id;
+}
+
 function listDiagrams() {
   return fs.readdirSync(DIAGRAMS, { withFileTypes: true })
     .filter((e) => e.isFile() && !e.name.startsWith(".") && EXTS.includes(path.extname(e.name).toLowerCase()))
@@ -67,7 +118,9 @@ function listDiagrams() {
       const st = fs.statSync(path.join(DIAGRAMS, e.name));
       let previewMtime = 0;
       try { previewMtime = fs.statSync(previewFile(e.name)).mtimeMs; } catch {}
-      return { name: e.name, size: st.size, mtime: st.mtimeMs, preview: previewMtime ? `/api/diagrams/${encodeURIComponent(e.name)}/preview.png` : null, previewUpToDate: previewMtime >= st.mtimeMs };
+      let versions = 0;
+      try { versions = fs.readdirSync(historyDir(e.name)).filter((f) => VERSION_ID.test(f)).length; } catch {}
+      return { name: e.name, size: st.size, mtime: st.mtimeMs, versions, preview: previewMtime ? `/api/diagrams/${encodeURIComponent(e.name)}/preview.png` : null, previewUpToDate: previewMtime >= st.mtimeMs };
     })
     .sort((a, b) => b.mtime - a.mtime);
 }
@@ -97,7 +150,7 @@ fs.watch(DIAGRAMS, (_ev, filename) => {
 // ---------- API ----------
 async function api(req, res, parts) {
   // parts: ['api', ...]
-  const [, resource, rawName, sub] = parts;
+  const [, resource, rawName, sub, versionId, action] = parts;
   const method = req.method;
 
   if (resource === "status" && method === "GET") {
@@ -149,6 +202,25 @@ async function api(req, res, parts) {
       return send(res, 200, { ok: true });
     }
   }
+  if (sub === "history") {
+    if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
+    if (!versionId) {
+      if (method === "GET") return send(res, 200, { versions: listVersions(name), snapshotMinutes: SNAPSHOT_MINUTES, maxVersions: MAX_VERSIONS });
+      if (method === "POST") { const id = snapshot(name, { force: true }); return send(res, 200, { ok: true, id, note: id ? undefined : "unchanged since the last version" }); }
+      return send(res, 405, { error: "method not allowed" });
+    }
+    const id = decodeURIComponent(versionId);
+    const vfile = path.join(historyDir(name), id);
+    if (!VERSION_ID.test(id) || !fs.existsSync(vfile)) return send(res, 404, { error: "version not found" });
+    if (!action && method === "GET") return send(res, 200, fs.readFileSync(vfile), TYPES[path.extname(id)] || "text/plain");
+    if (action === "restore" && method === "POST") {
+      snapshot(name, { force: true }); // keep what you have now, so a restore can itself be undone
+      recentWrites.set(name, { source: "restore", at: Date.now() });
+      atomicWrite(file, fs.readFileSync(vfile));
+      return send(res, 200, { ok: true, restored: id });
+    }
+    return send(res, 404, { error: "unknown endpoint" });
+  }
   if (sub === "rename" && method === "POST") {
     const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
     const to = cleanName(body.to);
@@ -156,7 +228,7 @@ async function api(req, res, parts) {
     if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
     if (fs.existsSync(path.join(DIAGRAMS, to))) return send(res, 409, { error: "a diagram with that name already exists" });
     fs.renameSync(file, path.join(DIAGRAMS, to));
-    for (const [a, b] of [[previewFile(name), previewFile(to)], [statusFile(name), statusFile(to)]]) { try { fs.renameSync(a, b); } catch {} }
+    for (const [a, b] of [[previewFile(name), previewFile(to)], [statusFile(name), statusFile(to)], [historyDir(name), historyDir(to)]]) { try { fs.renameSync(a, b); } catch {} }
     broadcast({ type: "renamed", from: name, to, source });
     return send(res, 200, { ok: true, name: to });
   }
@@ -171,6 +243,9 @@ async function api(req, res, parts) {
     if (path.extname(name).toLowerCase() !== ".mmd") {
       try { JSON.parse(body.toString("utf8")); } catch (e) { return send(res, 400, { error: "body is not valid JSON: " + e.message }); }
     }
+    // History: autosaves from the app keep a version at most every few minutes; anything else that
+    // overwrites a diagram (Claude Code, scripts, imports) always keeps the previous version first.
+    snapshot(name, { force: source === "api" });
     recentWrites.set(name, { source, at: Date.now() });
     atomicWrite(file, body);
     if (req.url.includes("open=1")) broadcast({ type: "open", name });
@@ -179,7 +254,9 @@ async function api(req, res, parts) {
   if (method === "DELETE") {
     if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
     // Never hard-delete: move to diagrams/.trash
-    fs.renameSync(file, path.join(TRASH, `${Date.now()}-${name}`));
+    const stamp = Date.now();
+    fs.renameSync(file, path.join(TRASH, `${stamp}-${name}`));
+    try { fs.renameSync(historyDir(name), path.join(TRASH, `${stamp}-${name}.history`)); } catch {}
     return send(res, 200, { ok: true, movedTo: ".trash" });
   }
   return send(res, 405, { error: "method not allowed" });
@@ -204,6 +281,11 @@ function serveStatic(req, res) {
 
 http.createServer((req, res) => {
   const parts = req.url.split("?")[0].split("/").filter(Boolean);
+  const blocked = rejectReason(req, parts[0] === "api");
+  if (blocked) {
+    console.warn(`Blocked ${req.method} ${req.url} (${blocked}; Host: ${req.headers.host || "-"}, Origin: ${req.headers.origin || "-"})`);
+    return send(res, 403, { error: `forbidden: ${blocked}` });
+  }
   if (parts[0] === "api") {
     api(req, res, parts).catch((e) => { console.error(e); if (!res.headersSent) send(res, 500, { error: String(e.message || e) }); });
   } else serveStatic(req, res);
