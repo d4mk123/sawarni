@@ -14,7 +14,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const VERSION = "1.1.1";
+const VERSION = "1.2.0";
 const ROOT = path.resolve(__dirname, "..");
 const PORT = Number(process.env.SAWARNI_PORT || 5000);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -164,13 +164,226 @@ function statusText(name, st) {
 const text = (t) => ({ type: "text", text: t });
 const image = (buf) => ({ type: "image", data: buf.toString("base64"), mimeType: "image/png" });
 
+/** The render report, plus the preview image unless the caller turned it off (saves tokens). */
+async function report(name, { preview = true, waitMs } = {}) {
+  const [status, png] = await renderResult(name, waitMs ? { waitMs } : undefined);
+  return [text(statusText(name, status)), ...(png && preview !== false ? [image(png)] : [])];
+}
+
+// ---------------------------------------------------------------- reading and patching Excalidraw JSON
+const isFull = (el) => el && typeof el.seed === "number" && typeof el.version === "number" && typeof el.versionNonce === "number";
+const own = (e, id) => e.customData && (e.customData.sawarniPart === id || e.customData.sawarniNoteOf === id);
+const endOf = (v) => (typeof v === "string" ? v : v && v.id); // arrow ends: "id" or {id}
+const short = (s, n = 50) => { s = String(s).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+
+function parseDoc(raw) {
+  let doc;
+  try { doc = JSON.parse(raw); } catch (e) { throw new Error(`The diagram is not valid JSON: ${e.message}`); }
+  if (Array.isArray(doc)) doc = { type: "excalidraw", elements: doc };
+  if (!Array.isArray(doc.elements)) doc.elements = [];
+  return doc;
+}
+
+/** Give every element an id (e.g. "arrow-3"), so each one can be changed later with patch_diagram. */
+function assignIds(elements, taken = new Set()) {
+  for (const e of elements) if (e && e.id) taken.add(e.id);
+  for (const e of elements) {
+    if (!e || typeof e !== "object" || e.id) continue;
+    let n = 1;
+    while (taken.has(`${e.type || "element"}-${n}`)) n++;
+    e.id = `${e.type || "element"}-${n}`;
+    taken.add(e.id);
+  }
+  return elements;
+}
+
+/** One line per element: what Claude needs to patch a diagram, at a fraction of the JSON's size. */
+function summarize(doc) {
+  const els = doc.elements.filter((e) => e && !e.isDeleted);
+  const byId = new Map(els.map((e) => [e.id, e]));
+  const labelOf = (e) => {
+    if (!e) return "";
+    if (e.label && e.label.text) return e.label.text;
+    if (typeof e.label === "string") return e.label;
+    const t = els.find((x) => x.type === "text" && x.containerId === e.id);
+    if (t) return t.originalText || t.text;
+    const l = els.find((x) => x.customData && x.customData.sawarniNoteOf === e.id && x.customData.sawarniIconLabel);
+    return l ? l.originalText || l.text : "";
+  };
+  const name = (id) => { const e = byId.get(id); const l = e && labelOf(e); return l ? `${id} ("${short(l, 24)}")` : id; };
+  const lines = [];
+  const opts = [];
+  for (const k of ["layout", "font", "arrows"]) if (doc[k] !== undefined) opts.push(`${k}: ${JSON.stringify(doc[k])}`);
+  if (opts.length) lines.push(`options: ${opts.join(", ")}`);
+  for (const e of els) {
+    if (e.customData && (e.customData.sawarniPart || e.customData.sawarniIconLabel)) continue;
+    if (e.type === "text" && e.containerId) continue;
+    const r = (v) => Math.round(v || 0);
+    const pos = Number.isFinite(e.x) && Number.isFinite(e.y) && !(e.type === "arrow" && (e.start || e.startBinding)) ? ` at ${r(e.x)},${r(e.y)}` : "";
+    const size = e.width && e.height && e.type !== "text" && e.type !== "arrow" ? ` ${r(e.width)}x${r(e.height)}` : "";
+    const style = [e.backgroundColor && e.backgroundColor !== "transparent" && !(e.customData && e.customData.sawarniIcon) ? `fill ${e.backgroundColor}` : "",
+      e.strokeStyle && e.strokeStyle !== "solid" ? e.strokeStyle : "", e.link ? `link ${e.link}` : ""].filter(Boolean).join(", ");
+    if (e.type === "arrow") {
+      const s = endOf(e.start) || (e.startBinding && e.startBinding.elementId);
+      const t = endOf(e.end) || (e.endBinding && e.endBinding.elementId);
+      const l = labelOf(e);
+      lines.push(`arrow ${e.id}: ${s ? name(s) : "(free)"} -> ${t ? name(t) : "(free)"}${l ? ` "${short(l)}"` : ""}${e.elbowed ? " elbow" : ""}${pos && !s && !t ? pos : ""}`);
+    } else if (e.type === "text") {
+      if (e.customData && e.customData.sawarniNoteOf) continue; // listed with its shape
+      lines.push(`text ${e.id}: "${short(e.originalText || e.text)}"${pos}${e.fontSize ? ` size ${e.fontSize}` : ""}`);
+    } else if (e.type === "frame") {
+      const kids = e.children || els.filter((x) => x.frameId === e.id && !(x.customData && (x.customData.sawarniPart || x.customData.sawarniNoteOf)) && !x.containerId).map((x) => x.id);
+      lines.push(`frame ${e.id}: "${short(e.name || "")}" contains ${kids.join(", ")}`);
+    } else {
+      const type = e.type === "icon" || (e.customData && e.customData.sawarniIcon) ? `icon(${e.icon || e.customData.sawarniIcon})` : e.type;
+      const l = labelOf(e);
+      const noteEl = els.find((x) => x.customData && x.customData.sawarniNoteOf === e.id && !x.customData.sawarniIconLabel);
+      const note = e.note ? (typeof e.note === "string" ? e.note : e.note.text) : noteEl ? noteEl.originalText || noteEl.text : "";
+      lines.push(`${type} ${e.id}: ${l ? `"${short(l)}"` : "(no label)"}${pos}${size}${style ? `, ${style}` : ""}${note ? `, note "${short(note, 40)}"` : ""}`);
+    }
+  }
+  return lines.join("\n") || "(empty diagram)";
+}
+
+/** Turn a full Excalidraw element back into a skeleton (same id, same look), so Sawarni lays it out again. */
+function toSkeleton(el, els) {
+  const keep = ["id", "type", "x", "y", "width", "height", "angle", "strokeColor", "backgroundColor", "fillStyle", "strokeWidth",
+    "strokeStyle", "roughness", "opacity", "roundness", "groupIds", "frameId", "link", "locked", "customData", "seed"];
+  const s = {};
+  for (const k of keep) if (el[k] !== undefined && el[k] !== null) s[k] = el[k];
+  const textProps = (t) => {
+    const o = { text: t.originalText || t.text, fontSize: t.fontSize, fontFamily: t.fontFamily, strokeColor: t.strokeColor, textAlign: t.textAlign, verticalAlign: t.verticalAlign };
+    for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
+    return o;
+  };
+  if (el.type === "text") {
+    Object.assign(s, textProps(el));
+    delete s.width; delete s.height;
+  }
+  const bound = els.find((t) => t.type === "text" && t.containerId === el.id);
+  if (bound) s.label = textProps(bound);
+  if (el.type === "arrow" || el.type === "line") {
+    for (const k of ["startArrowhead", "endArrowhead"]) s[k] = el[k] === undefined ? null : el[k];
+    const sb = el.startBinding && el.startBinding.elementId, eb = el.endBinding && el.endBinding.elementId;
+    if (sb && eb && el.type === "arrow") {
+      s.start = { id: sb }; s.end = { id: eb }; s.x = 0; s.y = 0;
+      delete s.width; delete s.height;
+      if (el.elbowed) s.elbowed = true;
+      else if (el.points && el.points.length === 3 && el.roundness) s.curved = true;
+      delete s.roundness;
+    } else {
+      s.points = el.points;
+      if (sb) s.start = { id: sb };
+      if (eb) s.end = { id: eb };
+    }
+  }
+  return s;
+}
+
+/** Apply {add, update, delete} to a parsed diagram. Returns a list of what changed. */
+function applyPatch(doc, { add = [], update = [], remove = [] }) {
+  let els = doc.elements;
+  const changes = [];
+  const idOf = (e) => e && e.id;
+  const find = (id) => els.find((e) => e.id === id && !e.isDeleted);
+  const endIds = (a) => [endOf(a.start) || (a.startBinding && a.startBinding.elementId), endOf(a.end) || (a.endBinding && a.endBinding.elementId)];
+
+  // ---- delete (with the label, note, icon parts and arrows that belong to it)
+  if (remove.length) {
+    const del = new Set();
+    for (const id of remove) {
+      if (!find(id)) throw new Error(`delete: no element with id "${id}". Use read_diagram with summary: true to see the ids.`);
+      del.add(id);
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      for (const e of els) {
+        if (del.has(e.id)) continue;
+        if ((e.containerId && del.has(e.containerId)) || [...del].some((id) => own(e, id))) del.add(e.id);
+        else if (e.type === "arrow" && endIds(e).some((id) => id && del.has(id))) del.add(e.id);
+      }
+    }
+    els = els.filter((e) => !del.has(e.id));
+    for (const e of els) {
+      if (Array.isArray(e.children)) e.children = e.children.filter((c) => !del.has(c));
+      if (Array.isArray(e.boundElements)) e.boundElements = e.boundElements.filter((b) => !del.has(b.id));
+      if (e.frameId && del.has(e.frameId)) e.frameId = null;
+    }
+    changes.push(`deleted ${del.size} element(s): ${[...del].filter((id) => remove.includes(id)).join(", ")}${del.size > remove.length ? " (plus their labels, notes and arrows)" : ""}`);
+  }
+
+  // ---- update
+  const replaceAt = (old, neu) => { els = els.map((e) => (e === old ? neu : e)); return neu; };
+  const dropOwned = (id) => { els = els.filter((e) => !(e.containerId === id || own(e, id))); };
+  for (const u of update) {
+    if (!u || !u.id) throw new Error("update: every entry needs an id.");
+    let el = find(u.id);
+    if (!el) throw new Error(`update: no element with id "${u.id}". Use read_diagram with summary: true to see the ids.`);
+    const geometry = ["x", "y", "width", "height"].some((k) => k in u);
+    if (isFull(el)) {
+      let sk;
+      if (el.customData && el.customData.sawarniIcon) {
+        // an icon: rebuild it from its box
+        const lab = els.find((x) => x.customData && x.customData.sawarniNoteOf === el.id && x.customData.sawarniIconLabel);
+        const part = els.find((x) => x.customData && x.customData.sawarniPart === el.id);
+        sk = { type: "icon", icon: el.customData.sawarniIcon, id: el.id, x: el.x, y: el.y, width: el.width, height: el.height, link: el.link || undefined };
+        if (part && part.strokeColor && part.strokeColor !== "transparent") sk.strokeColor = part.strokeColor;
+        if (lab) sk.label = { text: lab.originalText || lab.text, fontSize: lab.fontSize };
+        if (el.groupIds) sk.groupIds = el.groupIds.filter((g) => g !== `${el.id}__group`);
+      } else {
+        sk = toSkeleton(el, els);
+        const note = els.find((x) => x.customData && x.customData.sawarniNoteOf === el.id && !x.customData.sawarniIconLabel);
+        if (note) { sk.note = note.originalText || note.text; if (sk.groupIds) sk.groupIds = sk.groupIds.filter((g) => g !== `${el.id}__group`); }
+      }
+      dropOwned(el.id);
+      el = replaceAt(el, sk);
+      if (geometry) {
+        // arrows attached to a moved shape are routed again
+        for (const a of els.filter((e) => isFull(e) && e.type === "arrow" && endIds(e).includes(sk.id))) {
+          const as = toSkeleton(a, els);
+          dropOwned(a.id);
+          replaceAt(a, as);
+        }
+      }
+    }
+    for (const [k, v] of Object.entries(u)) {
+      if (k === "id") continue;
+      if (v === null) { delete el[k]; continue; }
+      if (k === "label" && typeof v === "object" && el.label && typeof el.label === "object") el.label = { ...el.label, ...v };
+      else if ((k === "start" || k === "end") && typeof v === "string") el[k] = { id: v };
+      else el[k] = v;
+    }
+    if (el.type === "arrow" && ("start" in u || "end" in u)) { delete el.startBinding; delete el.endBinding; el.x = 0; el.y = 0; delete el.points; }
+    changes.push(`updated ${u.id}`);
+  }
+
+  // ---- add
+  const added = [];
+  add = assignIds(add.map((a) => (a && typeof a === "object" ? { ...a } : a)), new Set(els.map((e) => e.id)));
+  for (const a of add) {
+    if (!a || typeof a !== "object" || !a.type) throw new Error("add: every element needs a type.");
+    if (a.id && els.some((e) => e.id === a.id)) throw new Error(`add: an element with id "${a.id}" already exists. Use update to change it.`);
+    const el = { ...a };
+    if (el.type === "arrow") {
+      if (typeof el.start === "string") el.start = { id: el.start };
+      if (typeof el.end === "string") el.end = { id: el.end };
+      for (const end of [el.start, el.end]) if (end && end.id && !els.some((e) => e.id === end.id) && !add.some((x) => x.id === end.id)) throw new Error(`add: arrow ${el.id || ""} points at "${end.id}", which does not exist.`);
+    }
+    els.push(el);
+    added.push(el.id || el.type);
+  }
+  if (added.length) changes.push(`added ${added.join(", ")}`);
+  doc.elements = els;
+  return changes;
+}
+
 // ---------------------------------------------------------------- tools
 const FORMAT_HELP =
-  "Content is either Mermaid text (name ends in .mmd: flowchart, sequenceDiagram, classDiagram become editable shapes) " +
-  'or Excalidraw JSON (name ends in .excalidraw). For JSON you can write a short "skeleton": ' +
-  '{"type":"excalidraw","elements":[{"type":"rectangle","id":"api","x":0,"y":0,"width":200,"height":80,"label":{"text":"API"}},' +
-  '{"type":"arrow","x":0,"y":0,"start":{"id":"api"},"end":{"id":"db"}}]} - shapes: rectangle, ellipse, diamond, text, arrow, line, frame; ' +
-  "arrows connect by id and are routed automatically. Call drawing_guide once for layout rules and styling options.";
+  "Content is Mermaid text (name ends in .mmd: flowchart, sequence, class, ER, state, mindmap, gantt, timeline become editable shapes) " +
+  'or Excalidraw JSON (name ends in .excalidraw). For JSON write a short "skeleton": ' +
+  '{"type":"excalidraw","layout":"LR","elements":[{"type":"rectangle","id":"api","label":"API","note":"Node 20"},' +
+  '{"type":"icon","icon":"database","id":"db","label":"Postgres"},{"type":"arrow","start":"api","end":"db","label":"SQL"}]}. ' +
+  "Shapes: rectangle, ellipse, diamond, text, icon, arrow, line, frame. Leave out x/y and \"layout\" places shapes automatically; " +
+  "arrows connect by id and are routed for you (\"elbowed\": true for right angles around shapes). Call drawing_guide once for every option.";
 
 const TOOLS = [
   {
@@ -199,14 +412,16 @@ const TOOLS = [
   },
   {
     name: "read_diagram",
-    description: "Read a diagram's current content (Excalidraw JSON or Mermaid text), including the user's own edits. Read before changing a diagram the user may have edited.",
-    inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+    description: "Read a diagram's current content (Excalidraw JSON or Mermaid text), including the user's own edits. Read before changing a diagram the user may have edited. " +
+      "summary: true returns one line per element (id, type, label, position) instead of the JSON: much smaller, and enough for patch_diagram.",
+    inputSchema: { type: "object", properties: { name: { type: "string" }, summary: { type: "boolean", description: "One line per element instead of the full JSON (Excalidraw diagrams)" } }, required: ["name"] },
     annotations: { title: "Read diagram", readOnlyHint: true, openWorldHint: false },
-    async run({ name }) {
+    async run({ name, summary }) {
       await ensureServer();
       name = cleanName(name);
       const r = await http("GET", `/api/diagrams/${enc(name)}`);
       if (!r.ok) throw new Error(`No diagram called ${name}. Use list_diagrams to see the names.`);
+      if (summary && !/\.mmd$/i.test(name)) return [text(summarize(parseDoc(r.data)))];
       let body = r.data;
       if (body.length > 200000) body = body.slice(0, 200000) + "\n... (truncated: the file is larger than 200 KB)";
       return [text(body)];
@@ -223,32 +438,115 @@ const TOOLS = [
         name: { type: "string", description: "kebab-case name, e.g. checkout-architecture.excalidraw or login-flow.mmd (.excalidraw is added if no extension)" },
         content: { type: "string", description: "Mermaid text, or Excalidraw/skeleton JSON as a string" },
         open: { type: "boolean", description: "Show it in the Sawarni window (default true)" },
+        preview: { type: "boolean", description: "Return the PNG preview (default true). false returns only the render report, which costs far fewer tokens." },
       },
       required: ["name", "content"],
     },
     annotations: { title: "Write diagram", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    async run({ name, content, open = true }) {
+    async run({ name, content, open = true, preview = true }) {
       name = cleanName(name);
       if (typeof content !== "string") content = JSON.stringify(content);
+      if (!/\.mmd$/i.test(name)) {
+        // ids on every element, so any of them can be patched later
+        try {
+          const doc = JSON.parse(content);
+          const list = Array.isArray(doc) ? doc : doc && doc.elements;
+          if (Array.isArray(list) && list.some((e) => e && typeof e === "object" && !e.id)) { assignIds(list); content = JSON.stringify(doc, null, 1); }
+        } catch { /* invalid JSON: the server reports it */ }
+      }
       await ensureServer();
       if (open) await ensureWindow(name);
       const w = await http("PUT", `/api/diagrams/${enc(name)}${open ? "?open=1" : ""}`, content);
       if (!w.ok) throw new Error(`Sawarni refused the diagram: ${w.data}`);
-      const [status, png] = await renderResult(name);
-      return [text(statusText(name, status)), ...(png ? [image(png)] : [])];
+      return report(name, { preview });
+    },
+  },
+  {
+    name: "patch_diagram",
+    description:
+      "Change part of an existing Excalidraw diagram without sending all of it again: add elements, update elements by id (only the fields you give change; " +
+      "moving a shape re-routes its arrows), and delete elements by id (their labels, notes and arrows go too). The user's own edits are kept, and the previous " +
+      "content goes to the version history. Get ids with read_diagram (summary: true). New shapes without x/y are placed next to what they connect to. " +
+      "Returns the render report and a preview.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Diagram name, e.g. system-architecture.excalidraw" },
+        add: { type: "array", items: { type: "object" }, description: "Skeleton elements to add (same format as write_diagram)" },
+        update: { type: "array", items: { type: "object" }, description: 'Changes by id, e.g. {"id":"api","label":{"text":"API v2"},"backgroundColor":"#ffc9c9"} - null removes a field' },
+        delete: { type: "array", items: { type: "string" }, description: "Ids of elements to delete" },
+        open: { type: "boolean", description: "Show it in the Sawarni window (default true)" },
+        preview: { type: "boolean", description: "Return the PNG preview (default true)" },
+      },
+      required: ["name"],
+    },
+    annotations: { title: "Patch diagram", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    async run({ name, add = [], update = [], delete: remove = [], open = true, preview = true }) {
+      name = cleanName(name);
+      if (/\.mmd$/i.test(name)) throw new Error("Mermaid diagrams can't be patched: change the Mermaid text with write_diagram.");
+      for (const [k, v] of [["add", add], ["update", update], ["delete", remove]]) if (!Array.isArray(v)) throw new Error(`${k} must be a list.`);
+      if (!add.length && !update.length && !remove.length) throw new Error("Nothing to change: give add, update or delete.");
+      await ensureServer();
+      const r = await http("GET", `/api/diagrams/${enc(name)}`);
+      if (!r.ok) throw new Error(`No diagram called ${name}. Use list_diagrams to see the names, or write_diagram to create it.`);
+      const doc = parseDoc(r.data);
+      const changes = applyPatch(doc, { add, update, remove });
+      if (open) await ensureWindow(name);
+      const w = await http("PUT", `/api/diagrams/${enc(name)}${open ? "?open=1" : ""}`, JSON.stringify(doc, null, 1));
+      if (!w.ok) throw new Error(`Sawarni refused the diagram: ${w.data}`);
+      const out = await report(name, { preview });
+      out[0] = text(changes.join("\n") + "\n" + out[0].text);
+      return out;
+    },
+  },
+  {
+    name: "export_diagram",
+    description:
+      "Save a diagram as a PNG or SVG image file, e.g. to put it in a README or docs folder. Without path, it goes to the exports folder next to the drawings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Diagram name" },
+        format: { type: "string", enum: ["png", "svg"], description: "Image format (default png)" },
+        path: { type: "string", description: "File or folder to save to. Use an absolute path (relative paths are resolved against the folder Claude was started in)." },
+        dark: { type: "boolean", description: "Dark theme" },
+        transparent: { type: "boolean", description: "No background" },
+        scale: { type: "number", description: "PNG scale 1-4 (default 2)" },
+      },
+      required: ["name"],
+    },
+    annotations: { title: "Export diagram", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    async run({ name, format = "png", path: out, dark = false, transparent = false, scale = 2 }) {
+      name = cleanName(name);
+      format = format === "svg" ? "svg" : "png";
+      const st = await ensureWindow();
+      if (!st.browserTabsOpen) throw new Error("No Sawarni window is open, so the image can't be rendered. Call open_sawarni first.");
+      if (!(await http("GET", `/api/diagrams/${enc(name)}`)).ok) throw new Error(`No diagram called ${name}.`);
+      const r = await fetch(`${BASE}/api/diagrams/${enc(name)}/export`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format, dark, background: !transparent, scale }),
+      });
+      if (!r.ok) throw new Error(`Export failed: ${await r.text()}`);
+      const data = Buffer.from(await r.arrayBuffer());
+      const fileName = name.replace(/\.(excalidraw|mmd|json)$/i, "") + "." + format;
+      let target = out ? path.resolve(String(out)) : path.join(st.diagramsDir, "exports", fileName);
+      const isDir = out && ((fs.existsSync(target) && fs.statSync(target).isDirectory()) || /[\\/]$/.test(String(out)) || !path.extname(target));
+      if (isDir) target = path.join(target, fileName);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, data);
+      return [text(`Saved ${target} (${format.toUpperCase()}, ${Math.round(data.length / 1024)} KB).`)];
     },
   },
   {
     name: "get_preview",
     description: "Get the render report and a PNG preview of a diagram as it looks now in Sawarni.",
-    inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+    inputSchema: { type: "object", properties: { name: { type: "string" }, preview: { type: "boolean", description: "Include the PNG (default true); false returns only the report" } }, required: ["name"] },
     annotations: { title: "Preview diagram", readOnlyHint: true, openWorldHint: false },
-    async run({ name }) {
+    async run({ name, preview = true }) {
       name = cleanName(name);
       await ensureServer();
       if (!(await http("GET", `/api/diagrams/${enc(name)}`)).ok) throw new Error(`No diagram called ${name}.`);
-      const [status, png] = await renderResult(name, { waitMs: 8000 });
-      return [text(statusText(name, status)), ...(png ? [image(png)] : [])];
+      return report(name, { preview, waitMs: 8000 });
     },
   },
   {
@@ -315,7 +613,7 @@ const TOOLS = [
 const INSTRUCTIONS =
   "Sawarni is the user's local, offline Excalidraw whiteboard; every drawing is a file on their computer. " +
   "Use write_diagram to draw (Mermaid for flows/sequences, skeleton JSON for architecture and custom layouts), then look at the returned preview " +
-  "and fix overlaps or unreadable parts. Before changing an existing diagram, read_diagram it to keep the user's edits. " +
+  "and fix what the report or the image shows. To change an existing diagram, read_diagram it (summary: true) and use patch_diagram, which keeps the user's edits. " +
   "Never restore versions unless the user asks.";
 
 // ---------------------------------------------------------------- MCP / JSON-RPC over stdio

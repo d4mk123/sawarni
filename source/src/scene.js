@@ -3,7 +3,9 @@ import {
   convertToExcalidrawElements,
   restoreElements,
   exportToBlob,
+  exportToSvg,
 } from "@excalidraw/excalidraw";
+import { prepareSkeleton, finishSkeleton, isMindmap, mindmapToSkeleton, segHitsRect } from "./skeleton.js";
 
 export const CLIENT_ID =
   (globalThis.crypto && crypto.randomUUID && crypto.randomUUID()) || String(Math.random()).slice(2);
@@ -81,101 +83,64 @@ async function mermaidToElements(text) {
 /** Parse any supported file into {elements, files, background, kind, warnings}. Throws with a readable message. */
 export async function sceneFromText(name, text) {
   const warnings = [];
+  let data, mindmap = false;
   if (ext(name) === ".mmd") {
-    try {
-      const { elements, files } = await mermaidToElements(text);
-      return { elements, files, background: "#ffffff", kind: "mermaid", warnings };
-    } catch (e) {
-      throw new Error(`Mermaid could not be parsed: ${e.message || e}`);
+    if (!isMindmap(text)) {
+      try {
+        const { elements, files } = await mermaidToElements(text);
+        return { elements, files, background: "#ffffff", kind: "mermaid", warnings };
+      } catch (e) {
+        throw new Error(`Mermaid could not be parsed: ${e.message || e}`);
+      }
     }
-  }
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch (e) {
-    throw new Error(`File is not valid JSON: ${e.message}`);
+    try {
+      data = mindmapToSkeleton(text); // mind maps are drawn by Sawarni itself (editable shapes)
+      mindmap = true;
+    } catch (e) {
+      throw new Error(`Mermaid mind map could not be parsed: ${e.message || e}`);
+    }
+  } else {
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      throw new Error(`File is not valid JSON: ${e.message}`);
+    }
   }
   if (Array.isArray(data)) data = { elements: data };
   let elements = Array.isArray(data.elements) ? data.elements : [];
-  let kind = "excalidraw";
+  let kind = ext(name) === ".mmd" ? "mermaid" : "excalidraw";
   if (elements.some((el) => !isFullElement(el))) {
-    kind = "skeleton";
+    if (kind !== "mermaid") kind = "skeleton";
     const full = elements.filter(isFullElement);
     const skeleton = elements.filter((el) => !isFullElement(el));
     try {
-      elements = [...full, ...convertToExcalidrawElements(skeleton, { regenerateIds: false })];
+      const prep = prepareSkeleton(data, skeleton, full);
+      warnings.push(...prep.warnings);
+      elements = finishSkeleton([...full, ...convertToExcalidrawElements(prep.skeleton, { regenerateIds: false })], prep);
     } catch (e) {
       throw new Error(`Skeleton elements could not be converted: ${e.message || e}`);
     }
   }
-  if (kind === "skeleton") elements = routeArrows(elements);
   elements = restoreElements(elements, null, { refreshDimensions: false, repairBindings: true });
   return {
     elements,
     files: data.files || {},
     background: (data.appState && data.appState.viewBackgroundColor) || "#ffffff",
     kind,
+    mindmap,
     warnings,
   };
 }
 
-// Point straight, connected arrows exactly from the edge of one shape to the edge of the other,
-// so Claude Code only has to say "from A to B" and never compute coordinates.
-const GAP = 6;
-function edgePoint(el, toward) {
-  const cx = el.x + el.width / 2, cy = el.y + el.height / 2;
-  const dx = toward.x - cx, dy = toward.y - cy;
-  if (!dx && !dy) return { x: cx, y: cy };
-  const hw = el.width / 2 + GAP, hh = el.height / 2 + GAP;
-  let t;
-  if (el.type === "ellipse") t = 1 / Math.sqrt((dx * dx) / (hw * hw) + (dy * dy) / (hh * hh));
-  else if (el.type === "diamond") t = 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh);
-  else t = Math.min(dx ? hw / Math.abs(dx) : Infinity, dy ? hh / Math.abs(dy) : Infinity);
-  return { x: cx + dx * t, y: cy + dy * t };
-}
-function routeArrows(elements) {
-  const byId = new Map(elements.map((e) => [e.id, e]));
-  const out = elements.map((e) => ({ ...e }));
-  for (const a of out) {
-    if (a.type !== "arrow" || !a.startBinding || !a.endBinding || (a.points && a.points.length > 2)) continue;
-    const s = byId.get(a.startBinding.elementId), t = byId.get(a.endBinding.elementId);
-    if (!s || !t || s === t) continue;
-    const sc = { x: s.x + s.width / 2, y: s.y + s.height / 2 }, tc = { x: t.x + t.width / 2, y: t.y + t.height / 2 };
-    const p1 = edgePoint(s, tc), p2 = edgePoint(t, sc);
-    a.x = p1.x; a.y = p1.y;
-    a.points = [[0, 0], [p2.x - p1.x, p2.y - p1.y]];
-    a.width = Math.abs(p2.x - p1.x); a.height = Math.abs(p2.y - p1.y);
-    const label = out.find((e) => e.type === "text" && e.containerId === a.id);
-    if (label) { label.x = (p1.x + p2.x) / 2 - label.width / 2; label.y = (p1.y + p2.y) / 2 - label.height / 2; }
-  }
-  // Frames: an arrow only belongs to a frame if both of its ends are inside it; then fit the frame to its children.
-  const outById = new Map(out.map((e) => [e.id, e]));
-  for (const f of out.filter((e) => e.type === "frame")) {
-    for (const a of out.filter((e) => e.frameId === f.id && e.type === "arrow")) {
-      const s = a.startBinding && outById.get(a.startBinding.elementId), t = a.endBinding && outById.get(a.endBinding.elementId);
-      if ((s && s.frameId !== f.id) || (t && t.frameId !== f.id)) {
-        a.frameId = null;
-        for (const l of out.filter((e) => e.containerId === a.id)) l.frameId = null;
-      }
-    }
-    const kids = out.filter((e) => e.frameId === f.id);
-    if (!kids.length) continue;
-    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
-    for (const k of kids) {
-      x1 = Math.min(x1, k.x); y1 = Math.min(y1, k.y);
-      x2 = Math.max(x2, k.x + Math.abs(k.width || 0)); y2 = Math.max(y2, k.y + Math.abs(k.height || 0));
-    }
-    const PAD = 30;
-    Object.assign(f, { x: x1 - PAD, y: y1 - PAD, width: x2 - x1 + PAD * 2, height: y2 - y1 + PAD * 2 });
-  }
-  return out;
-}
-
 // ---------- feedback for Claude Code ----------
 const SHAPES = new Set(["rectangle", "ellipse", "diamond", "image", "embeddable", "iframe"]);
+const isPart = (e) => !!(e.customData && e.customData.sawarniPart);
 function labelOf(el, byContainer) {
   const t = byContainer.get(el.id);
-  return (t && t.text && JSON.stringify(t.text.slice(0, 40))) || `${el.type}#${el.id.slice(0, 8)}`;
+  if (t && t.text) return JSON.stringify(t.text.replace(/\s+/g, " ").slice(0, 40));
+  if (el.type === "text") return `text ${JSON.stringify(el.text.replace(/\s+/g, " ").slice(0, 40))}`;
+  if (el.customData && el.customData.sawarniIcon) return `${el.customData.sawarniIcon} icon "${el.id}"`;
+  return `${el.type} "${el.id.length > 20 ? el.id.slice(0, 8) : el.id}"`;
 }
 function boxesOverlap(a, b) {
   const pad = 2;
@@ -185,22 +150,58 @@ function boxesOverlap(a, b) {
   const contains = (o, i) => i.x >= o.x && i.y >= o.y && i.x + i.width <= o.x + o.width && i.y + i.height <= o.y + o.height;
   return !contains(a, b) && !contains(b, a);
 }
+const inside = (o, i) => i.x >= o.x - 1 && i.y >= o.y - 1 && i.x + i.width <= o.x + o.width + 1 && i.y + i.height <= o.y + o.height + 1;
 
-export function analyse(elements) {
+export function analyse(elements, { arrows = true, texts: checkTexts = true } = {}) {
   const live = elements.filter((e) => !e.isDeleted);
+  const byId = new Map(live.map((e) => [e.id, e]));
   const byContainer = new Map(live.filter((e) => e.type === "text" && e.containerId).map((t) => [t.containerId, t]));
   const counts = {};
-  for (const e of live) counts[e.type] = (counts[e.type] || 0) + 1;
+  for (const e of live) if (!isPart(e)) counts[e.type] = (counts[e.type] || 0) + 1;
+  const icons = live.filter((e) => e.customData && e.customData.sawarniIcon).length;
+  if (icons) { counts.icon = icons; if (counts.rectangle) counts.rectangle -= icons; if (!counts.rectangle) delete counts.rectangle; }
   const warnings = [];
-  const shapes = live.filter((e) => SHAPES.has(e.type) && !e.frameId);
-  for (let i = 0; i < shapes.length && warnings.length < 20; i++)
-    for (let j = i + 1; j < shapes.length && warnings.length < 20; j++)
-      if (boxesOverlap(shapes[i], shapes[j]))
-        warnings.push(`Shapes overlap: ${labelOf(shapes[i], byContainer)} and ${labelOf(shapes[j], byContainer)}`);
+  const MAX = 30;
+  const add = (w) => { if (warnings.length < MAX && !warnings.includes(w)) warnings.push(w); };
+  const shapes = live.filter((e) => SHAPES.has(e.type) && !isPart(e));
+  const texts = checkTexts ? live.filter((e) => e.type === "text" && !e.containerId && !isPart(e) && e.text.trim()) : [];
+  const boxes = [...shapes, ...texts];
+  // shapes or texts that partly cover each other (a text fully inside a shape is fine: that is a hand-placed label)
+  for (let i = 0; i < boxes.length; i++)
+    for (let j = i + 1; j < boxes.length; j++)
+      if (boxesOverlap(boxes[i], boxes[j]))
+        add(`${boxes[i].type === "text" || boxes[j].type === "text" ? "Text overlaps" : "Shapes overlap"}: ${labelOf(boxes[i], byContainer)} and ${labelOf(boxes[j], byContainer)}`);
+  const arrowName = (a) => {
+    const l = byContainer.get(a.id);
+    if (l && l.text) return `Arrow ${JSON.stringify(l.text.replace(/\s+/g, " ").slice(0, 30))}`;
+    const s = a.startBinding && byId.get(a.startBinding.elementId), t = a.endBinding && byId.get(a.endBinding.elementId);
+    if (s && t) return `Arrow ${labelOf(s, byContainer)} → ${labelOf(t, byContainer)}`;
+    return `Arrow "${a.id.length > 20 ? a.id.slice(0, 8) : a.id}"`;
+  };
   for (const a of live.filter((e) => e.type === "arrow")) {
-    if (warnings.length >= 30) break;
-    if (!a.startBinding || !a.endBinding)
-      warnings.push(`Arrow ${a.id.slice(0, 8)} is not connected at ${!a.startBinding && !a.endBinding ? "either end" : !a.startBinding ? "its start" : "its end"}`);
+    if (!a.startBinding || !a.endBinding) {
+      if (arrows) add(`${arrowName(a)} is not connected at ${!a.startBinding && !a.endBinding ? "either end" : !a.startBinding ? "its start" : "its end"}`);
+      continue;
+    }
+    if (!arrows || !a.points || a.points.length < 2) continue;
+    const s = byId.get(a.startBinding.elementId), t = byId.get(a.endBinding.elementId);
+    const pts = a.points.map(([x, y]) => ({ x: a.x + x, y: a.y + y }));
+    // what the arrow runs through (not its own ends, not a zone/frame around one of its ends)
+    for (const o of boxes) {
+      if (o === s || o === t || (s && inside(o, s)) || (t && inside(o, t))) continue;
+      if (o.groupIds && o.groupIds.length && [s, t].some((e) => e && e.groupIds && e.groupIds.includes(o.groupIds[o.groupIds.length - 1])) && o.type !== "text") continue;
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (segHitsRect(pts[i], pts[i + 1], o, 3)) { add(`${arrowName(a)} crosses ${labelOf(o, byContainer)}`); break; }
+      }
+    }
+    // labels that don't fit on their arrow or sit on something else
+    const label = byContainer.get(a.id);
+    if (label && label.text.trim()) {
+      let len = 0;
+      for (let i = 0; i < pts.length - 1; i++) len = Math.max(len, Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y));
+      if (pts.length === 2 && label.width > len - 8) add(`${arrowName(a)}: the label is longer than the arrow (${Math.round(label.width)}px label, ${Math.round(len)}px arrow). Move the shapes apart or shorten the label.`);
+      for (const o of boxes) if (o !== s && o !== t && boxesOverlap(label, o) && !inside(o, label)) add(`${arrowName(a)}: its label overlaps ${labelOf(o, byContainer)}`);
+    }
   }
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const e of live) {
@@ -219,9 +220,9 @@ export function analyse(elements) {
 /** Render a PNG preview + status file for `name` so Claude Code can check its work. */
 export async function renderPreview(name, scene) {
   const elements = scene.elements.filter((e) => !e.isDeleted);
-  const info = analyse(elements);
-  // Mermaid arrows (e.g. sequence-diagram messages) end on lifelines, not shapes: "not connected" is expected there.
-  if (scene.kind === "mermaid") info.warnings = info.warnings.filter((w) => !w.startsWith("Arrow "));
+  // Mermaid lays itself out (sequence messages end on lifelines, not shapes): only check shapes there.
+  const mermaid = scene.kind === "mermaid" && !scene.mindmap;
+  const info = analyse(elements, mermaid ? { arrows: false, texts: false } : {});
   if (!elements.length) {
     await api.putStatus(name, { ok: true, kind: scene.kind, ...info, note: "Diagram is empty" });
     return;
@@ -236,6 +237,22 @@ export async function renderPreview(name, scene) {
   });
   await api.putPreview(name, blob);
   await api.putStatus(name, { ok: true, kind: scene.kind, ...info, warnings: [...(scene.warnings || []), ...info.warnings] });
+}
+
+/** Export a diagram as PNG or SVG (for export_diagram). Returns a Blob. */
+export async function exportDiagram(name, { format = "png", dark = false, background = true, scale = 2, padding = 24 } = {}) {
+  const scene = await sceneFromText(name, await api.read(name));
+  const elements = scene.elements.filter((e) => !e.isDeleted);
+  if (!elements.length) throw new Error(`${name} is empty`);
+  const appState = {
+    exportBackground: background !== false, viewBackgroundColor: scene.background || "#ffffff",
+    exportWithDarkMode: !!dark, exportScale: Math.max(1, Math.min(4, Number(scale) || 2)), exportEmbedScene: false,
+  };
+  if (format === "svg") {
+    const svg = await exportToSvg({ elements, files: scene.files || {}, appState, exportPadding: padding });
+    return new Blob([svg.outerHTML], { type: "image/svg+xml" });
+  }
+  return exportToBlob({ elements, files: scene.files || {}, mimeType: "image/png", exportPadding: padding, appState });
 }
 
 export async function renderPreviewFor(name) {
