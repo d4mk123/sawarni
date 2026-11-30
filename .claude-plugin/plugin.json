@@ -1,7 +1,7 @@
 {
   "name": "sawarni",
   "displayName": "Sawarni",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Draw diagrams in Sawarni, a local, offline Excalidraw whiteboard where every drawing is a file on your computer. Adds the Sawarni drawing tools (MCP) and drawing skill.",
   "author": { "name": "d4mk123" },
   "homepage": "https://github.com/d4mk123/sawarni",

@@ -220,6 +220,8 @@ export function analyse(elements) {
 export async function renderPreview(name, scene) {
   const elements = scene.elements.filter((e) => !e.isDeleted);
   const info = analyse(elements);
+  // Mermaid arrows (e.g. sequence-diagram messages) end on lifelines, not shapes: "not connected" is expected there.
+  if (scene.kind === "mermaid") info.warnings = info.warnings.filter((w) => !w.startsWith("Arrow "));
   if (!elements.length) {
     await api.putStatus(name, { ok: true, kind: scene.kind, ...info, note: "Diagram is empty" });
     return;
