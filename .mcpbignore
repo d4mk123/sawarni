@@ -10,3 +10,4 @@ dist/
 *.ico
 server.log*
 .gitattributes
+docs/

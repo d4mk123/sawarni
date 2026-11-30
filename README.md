@@ -249,6 +249,20 @@ window and local tools such as Claude Code or `curl` can read or change your dra
 
 Server messages are written to `server.log` in the Sawarni folder.
 
+## How it works
+
+![Sawarni architecture: Claude Desktop and Claude Code talk to the MCP server over stdio; the MCP server and the launchers use the local server on port 5000, which serves the app window and reads and writes the diagrams folder](docs/architecture.png)
+
+- **server.js** is the heart of Sawarni. It runs on your computer only (`127.0.0.1:5000`), keeps your drawings in the
+  `diagrams/` folder with their version history, and serves the app window.
+- **The app window** is the Excalidraw whiteboard. It draws what Claude writes (automatic layout, icons, arrow routing)
+  and makes the preview images and the PNG/SVG exports.
+- **The launchers** start the server and open the window when you use the shortcut.
+- **The MCP server** gives Claude its drawing tools. Claude Desktop (`sawarni.mcpb`) and Claude Code (the plugin) start it,
+  and it starts Sawarni itself if it isn't running yet.
+
+This diagram is itself a Sawarni drawing.
+
 ## Project layout
 
 ```
@@ -263,6 +277,7 @@ mcp/server.js             MCP server: the drawing tools for Claude
 manifest.json             Claude Desktop extension manifest (packed into sawarni.mcpb)
 .claude-plugin/           Claude Code plugin and marketplace
 diagrams/                 your drawings (two examples included)
+docs/                     images for this README
 ```
 
 ## License
