@@ -358,8 +358,9 @@ function layoutNodes(nodes, all, full, arrows, layout, warnings) {
   for (const n of nodes) {
     // reserve room for the note / icon label that goes with the node
     let w = n.width, h = n.height;
-    const below = n._labelSize || (!vertical && n._noteSize);
-    if (below) { h += 10 + below.height; w = Math.max(w, below.width); }
+    for (const below of [n._labelSize, !vertical && n._noteSize]) {
+      if (below) { h += 10 + below.height; w = Math.max(w, below.width); }
+    }
     if (vertical && n._noteSize) w += 14 + n._noteSize.width * 2; // keep the box centred: note on the right
     n._box = { w, h };
     g.setNode(n.id, { width: w, height: h });
@@ -446,16 +447,21 @@ export function finishSkeleton(elements, prep) {
   const out = elements.map((e) => ({ ...e }));
   const byId = new Map(out.map((e) => [e.id, e]));
 
-  // 1. notes and icon labels next to their shape
-  for (const t of out) {
-    const owner = t.customData && t.customData.sawarniNoteOf && byId.get(t.customData.sawarniNoteOf);
-    if (!owner || t.type !== "text") continue;
+  // 1. notes and icon labels next to their shape (an icon's caption first, its note under the caption)
+  const below = new Map(); // owner id -> y of the next free line under it
+  const captionsFirst = out.filter((t) => t.customData && t.customData.sawarniNoteOf && t.type === "text")
+    .sort((a, b) => (b.customData.sawarniIconLabel ? 1 : 0) - (a.customData.sawarniIconLabel ? 1 : 0));
+  for (const t of captionsFirst) {
+    const owner = byId.get(t.customData.sawarniNoteOf);
+    if (!owner) continue;
     if (t.customData.sawarniSide === "right") {
       t.x = owner.x + owner.width + 14;
       t.y = owner.y + owner.height / 2 - t.height / 2;
     } else {
+      const y = below.get(owner.id) ?? owner.y + owner.height + 8;
       t.x = owner.x + owner.width / 2 - t.width / 2;
-      t.y = owner.y + owner.height + 8;
+      t.y = y;
+      below.set(owner.id, y + t.height + 4);
     }
     if (owner.frameId && !t.frameId) t.frameId = owner.frameId;
   }
