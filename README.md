@@ -19,7 +19,9 @@
   so you can back them up or sync them like any other files.
 - **Diagrams panel**: browse, search, rename, create and delete drawings (deleted files go to `diagrams/.trash`).
 - **Version history**: earlier versions of every drawing are kept automatically, with a preview and one-click restore.
-- **Mermaid support**: drop in a `.mmd` file and it becomes an editable drawing.
+- **Mermaid support**: drop in a `.mmd` file and it becomes an editable drawing (flowchart, sequence, class, ER, state,
+  mind map, gantt, timeline).
+- **Links between drawings**: give a shape the link `other-drawing.excalidraw` and clicking it opens that drawing.
 - **Works with Claude** (optional): Claude Desktop and Claude Code can draw in Sawarni, using your own Claude account.
 
 ## Requirements
@@ -212,11 +214,18 @@ Those can only connect to servers on the internet, and Sawarni deliberately runs
 | Tool | What it does |
 |---|---|
 | `write_diagram` | Create or update a diagram (Mermaid or Excalidraw JSON), then return a render report and preview image |
-| `read_diagram`, `list_diagrams` | Read a diagram, including your own edits, or list them |
+| `patch_diagram` | Change part of a diagram (add, update or delete elements by id), keeping your own edits |
+| `read_diagram`, `list_diagrams` | Read a diagram (in full, or as a short one-line-per-element summary), or list them |
+| `export_diagram` | Save a diagram as a PNG or SVG file, light or dark, for example for a README |
 | `get_preview` | See how a diagram looks right now |
 | `list_versions`, `save_version`, `restore_version` | Version history |
 | `open_sawarni` | Start Sawarni and open its window |
 | `drawing_guide` | Formats, styles and layout rules |
+
+What Claude can draw with: automatic layout (no coordinates needed), right-angle arrows that go around shapes,
+curved and two-way arrows, 19 icons (database, user, cloud, server, queue, …), notes under shapes, frames, groups,
+three fonts (hand-drawn, normal, code) and links. After each change Claude gets a report of overlapping shapes and text,
+arrows that cross something and labels that don't fit, plus a preview image (which it can skip to save tokens).
 
 Untick **"Open diagrams from Claude Code automatically"** in the Diagrams panel if you don't want Claude to switch your view.
 

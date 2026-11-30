@@ -9,6 +9,7 @@ the full license texts are in each project's repository and npm package.
 |---|---|---|
 | Excalidraw (`@excalidraw/excalidraw` 0.18) | MIT, Copyright (c) 2020 Excalidraw | https://github.com/excalidraw/excalidraw |
 | mermaid-to-excalidraw (`@excalidraw/mermaid-to-excalidraw`) | MIT | https://github.com/excalidraw/mermaid-to-excalidraw |
+| dagre (`@dagrejs/dagre`, automatic layout) | MIT | https://github.com/dagrejs/dagre |
 | Mermaid | MIT | https://github.com/mermaid-js/mermaid |
 | React, React DOM | MIT, Copyright (c) Meta Platforms, Inc. and affiliates | https://github.com/facebook/react |
 

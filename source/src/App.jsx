@@ -14,7 +14,7 @@ import "@excalidraw/excalidraw/index.css";
 import "./studio.css";
 import HistoryPanel from "./History.jsx";
 import {
-  CLIENT_ID, api, ext, baseName, EMPTY_SCENE, sceneFromText, renderPreview, renderPreviewFor, uniqueName, timeAgo,
+  CLIENT_ID, api, ext, baseName, EMPTY_SCENE, sceneFromText, renderPreview, renderPreviewFor, uniqueName, timeAgo, exportDiagram,
 } from "./scene.js";
 
 const LS = {
@@ -270,6 +270,11 @@ export default function App() {
     es.onmessage = async (msg) => {
       const ev = JSON.parse(msg.data);
       if (ev.type === "hello") return;
+      if (ev.type === "export") {
+        // export_diagram: render the file and hand the image back to the server (the first window to answer wins)
+        const reply = (body, error) => fetch(`/api/exports/${encodeURIComponent(ev.id)}`, { method: "PUT", headers: error ? { "X-Export-Error": "1" } : {}, body });
+        return exportDiagram(ev.name, ev.options || {}).then((blob) => reply(blob), (e) => reply(String(e.message || e), true)).catch(() => {});
+      }
       await refreshList();
       if (ev.type === "open") return openDiagram(ev.name, { reason: "Opened by Claude Code" });
       if (ev.type === "renamed" && historyForRef.current === ev.from) setHistoryFor(ev.to);
@@ -316,6 +321,17 @@ export default function App() {
   }), []);
   useHandleLibrary({ excalidrawAPI, adapter: libraryAdapter });
 
+  // Links between diagrams: a shape whose link is "other-diagram.excalidraw" (or "#other-diagram.excalidraw") opens that diagram.
+  const onLinkOpen = useCallback((element, event) => {
+    const link = String(element.link || "").trim();
+    const m = link.match(/^(?:sawarni:|#|\.\/)?([^/\\:?#]+\.(?:excalidraw|mmd|json))$/i);
+    if (!m) return;
+    event.preventDefault();
+    const name = decodeURIComponent(m[1]);
+    if (filesRef.current.some((f) => f.name === name)) openDiagram(name);
+    else say(`No diagram called ${name}`, "error");
+  }, [openDiagram, say]);
+
   const shown = files.filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()));
   const showHistory = useCallback(async (name) => {
     if (!name) return;
@@ -331,6 +347,7 @@ export default function App() {
       <Excalidraw
         excalidrawAPI={setExcalidrawAPI}
         onChange={onChange}
+        onLinkOpen={onLinkOpen}
         initialData={initialData}
         UIOptions={UI_OPTIONS}
         libraryReturnUrl={window.location.origin + window.location.pathname}

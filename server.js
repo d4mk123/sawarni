@@ -132,6 +132,7 @@ function broadcast(event) {
   const line = `data: ${JSON.stringify(event)}\n\n`;
   for (const c of clients) c.write(line);
 }
+const exportJobs = new Map(); // export id -> callback(body, contentType or null on error)
 const pending = new Map();
 fs.watch(DIAGRAMS, (_ev, filename) => {
   if (!filename) return;
@@ -174,6 +175,15 @@ async function api(req, res, parts) {
     broadcast({ type: "open", name });
     return send(res, 200, { ok: true, browserTabsOpen: clients.size });
   }
+  if (resource === "exports" && method === "PUT" && rawName) {
+    // the app window hands back an image it rendered for POST /api/diagrams/<name>/export
+    const job = exportJobs.get(decodeURIComponent(rawName));
+    const body = await readBody(req);
+    if (!job) return send(res, 200, { ok: true, ignored: true }); // another window answered first, or it timed out
+    exportJobs.delete(decodeURIComponent(rawName));
+    job(body, req.headers["x-export-error"] ? null : req.headers["content-type"] || "application/octet-stream");
+    return send(res, 200, { ok: true });
+  }
   if (resource !== "diagrams") return send(res, 404, { error: "unknown endpoint" });
 
   if (!rawName) {
@@ -201,6 +211,24 @@ async function api(req, res, parts) {
       atomicWrite(statusFile(name), JSON.stringify({ ...body, rendered: true, renderedAt: new Date().toISOString(), fileMtime }, null, 2));
       return send(res, 200, { ok: true });
     }
+  }
+  if (sub === "export" && method === "POST") {
+    // Rendering happens in the app window (it has the fonts and Excalidraw), so ask it and wait for the answer.
+    if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
+    if (!clients.size) return send(res, 409, { error: "No Sawarni window is open: open it to export." });
+    let options = {};
+    try { options = JSON.parse((await readBody(req)).toString("utf8") || "{}"); } catch { return send(res, 400, { error: "body is not valid JSON" }); }
+    const format = options.format === "svg" ? "svg" : "png";
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const result = new Promise((resolve) => {
+      exportJobs.set(id, (body, type) => resolve({ body, type }));
+      setTimeout(() => { if (exportJobs.delete(id)) resolve(null); }, 30000);
+    });
+    broadcast({ type: "export", id, name, options: { ...options, format } });
+    const r = await result;
+    if (!r) return send(res, 504, { error: "The Sawarni window did not answer in time." });
+    if (!r.type) return send(res, 422, { error: "Export failed: " + r.body.toString("utf8") });
+    return send(res, 200, r.body, format === "svg" ? "image/svg+xml" : "image/png");
   }
   if (sub === "history") {
     if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
