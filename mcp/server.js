@@ -14,7 +14,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const ROOT = path.resolve(__dirname, "..");
 const PORT = Number(process.env.SAWARNI_PORT || 5000);
 const BASE = `http://127.0.0.1:${PORT}`;
