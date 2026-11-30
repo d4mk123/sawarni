@@ -262,6 +262,19 @@ async function api(req, res, parts) {
   return send(res, 405, { error: "method not allowed" });
 }
 
+// ---------- started by the MCP server (Claude): stop when Claude quits ----------
+// The MCP server keeps our stdin open. When it ends (Claude closed), stop as soon as no Sawarni window is open.
+if (process.env.SAWARNI_STOP_WITH_PARENT === "1") {
+  const stopWhenIdle = () => {
+    if (!clients.size) process.exit(0);
+    setTimeout(stopWhenIdle, 3000);
+  };
+  process.stdin.on("error", () => {});
+  process.stdin.on("close", stopWhenIdle);
+  process.stdin.on("end", stopWhenIdle);
+  process.stdin.resume();
+}
+
 // ---------- static files ----------
 function serveStatic(req, res) {
   const p = decodeURIComponent(req.url.split("?")[0]);

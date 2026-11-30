@@ -8,6 +8,13 @@ description: Draw diagrams (flowcharts, architecture, sequence, class, mind maps
 The user runs **Sawarni** locally. It is an Excalidraw app whose drawings are plain files in a
 `diagrams/` folder. Anything you write there appears live in their browser, as a hand-drawn diagram they can edit.
 
+## 0. Use the Sawarni tools when you have them
+
+If the Sawarni MCP tools are available (`write_diagram`, `read_diagram`, `get_preview`, `list_diagrams`, `list_versions`,
+`restore_version`, `open_sawarni`), use them instead of `curl`: they start Sawarni and its window automatically, and
+`write_diagram` returns the render report and a preview image. Sections 2 and 3 below still describe what to write, and
+section 4 what to check in the result. Skip section 1 and the `curl` commands.
+
 ## 1. Check it is running
 
 ```bash

@@ -1,0 +1,12 @@
+{
+  "name": "sawarni",
+  "description": "Sawarni: a local, offline Excalidraw whiteboard for Claude",
+  "owner": { "name": "d4mk123" },
+  "plugins": [
+    {
+      "name": "sawarni",
+      "source": "./",
+      "description": "Draw diagrams in Sawarni, a local, offline Excalidraw whiteboard. Every drawing is a file on your computer, with version history."
+    }
+  ]
+}

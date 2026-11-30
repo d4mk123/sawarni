@@ -1,0 +1,61 @@
+{
+  "manifest_version": "0.3",
+  "name": "sawarni",
+  "display_name": "Sawarni",
+  "version": "1.1.0",
+  "description": "Draw diagrams in Sawarni, a local, offline Excalidraw whiteboard. Every drawing is a file on your computer.",
+  "long_description": "Sawarni is a hand-drawn whiteboard (built on Excalidraw) that runs on your own computer. With this extension, Claude can create and edit diagrams in it: flowcharts, architecture, sequence and class diagrams, mind maps. Sawarni opens in its own window, Claude checks a rendered preview to fix the layout, and every drawing is saved as a file in your Sawarni folder, with version history. Nothing is uploaded anywhere.",
+  "author": { "name": "d4mk123", "url": "https://github.com/d4mk123" },
+  "repository": { "type": "git", "url": "https://github.com/d4mk123/sawarni" },
+  "homepage": "https://github.com/d4mk123/sawarni",
+  "documentation": "https://github.com/d4mk123/sawarni#use-it-with-claude",
+  "support": "https://github.com/d4mk123/sawarni/issues",
+  "icon": "sawarni.png",
+  "license": "MIT",
+  "keywords": ["excalidraw", "diagrams", "whiteboard", "mermaid", "offline"],
+  "server": {
+    "type": "node",
+    "entry_point": "mcp/server.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/mcp/server.js"],
+      "env": {
+        "SAWARNI_DIAGRAMS_DIR": "${user_config.diagrams_folder}",
+        "SAWARNI_PORT": "${user_config.port}"
+      }
+    }
+  },
+  "user_config": {
+    "diagrams_folder": {
+      "type": "directory",
+      "title": "Drawings folder",
+      "description": "Where Sawarni saves your drawings.",
+      "default": "${DOCUMENTS}/Sawarni",
+      "required": false
+    },
+    "port": {
+      "type": "number",
+      "title": "Port",
+      "description": "Local port for Sawarni. Change it only if 5000 is used by another program.",
+      "default": 5000,
+      "min": 1024,
+      "max": 65535,
+      "required": false
+    }
+  },
+  "tools": [
+    { "name": "open_sawarni", "description": "Start Sawarni and open its window" },
+    { "name": "list_diagrams", "description": "List your diagrams" },
+    { "name": "read_diagram", "description": "Read a diagram" },
+    { "name": "write_diagram", "description": "Create or update a diagram and get a preview" },
+    { "name": "get_preview", "description": "See how a diagram looks" },
+    { "name": "list_versions", "description": "List earlier versions of a diagram" },
+    { "name": "save_version", "description": "Save the current state as a version" },
+    { "name": "restore_version", "description": "Restore an earlier version" },
+    { "name": "drawing_guide", "description": "Formats, styles and layout rules" }
+  ],
+  "compatibility": {
+    "platforms": ["win32", "darwin", "linux"],
+    "runtimes": { "node": ">=18.0.0" }
+  }
+}

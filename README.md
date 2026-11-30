@@ -20,7 +20,7 @@
 - **Diagrams panel**: browse, search, rename, create and delete drawings (deleted files go to `diagrams/.trash`).
 - **Version history**: earlier versions of every drawing are kept automatically, with a preview and one-click restore.
 - **Mermaid support**: drop in a `.mmd` file and it becomes an editable drawing.
-- **Claude Code integration** (optional): ask Claude Code to draw a diagram and it appears live in Sawarni.
+- **Works with Claude** (optional): Claude Desktop and Claude Code can draw in Sawarni, using your own Claude account.
 
 ## Requirements
 
@@ -167,19 +167,55 @@ To change the defaults, set `SNAPSHOT_MINUTES` or `MAX_VERSIONS` as environment 
 
 Your drawings in `diagrams/` are never part of the repository, so updating never overwrites them.
 
-## Claude Code integration (optional)
+## Use it with Claude
 
-If you use [Claude Code](https://claude.com/claude-code), it can draw diagrams straight into Sawarni.
+Sawarni works with **your own** Claude: Claude Desktop or Claude Code, signed in with your account.
+Claude gets drawing tools: it creates and edits diagrams in Sawarni, looks at a rendered preview to fix the layout,
+and can browse your drawings and their version history. Everything stays on your computer.
+Sawarni starts by itself when Claude needs it, so you don't have to open it first.
 
-1. Install the skill:
-   - Windows: double-click `install-claude-skill.bat`
-   - Linux: `./install-claude-skill.sh`
-2. Start Sawarni and keep it open.
-3. Ask Claude Code, for example: *"Draw the architecture of this repo in Sawarni"*.
+Then just ask, for example: *"Draw the login flow of my app in Sawarni"* or *"Make an architecture diagram of this repo"*.
 
-Claude Code writes the diagram into `diagrams/`, it appears in your window, and Claude Code checks a rendered
-preview and fixes the layout. Untick **"Open diagrams from Claude Code automatically"** in the Diagrams panel
-if you don't want it to switch your view. API details: [claude-skill/sawarni/SKILL.md](claude-skill/sawarni/SKILL.md).
+### Claude Desktop (Windows and Mac)
+
+1. Download **`sawarni.mcpb`** from the [latest release](https://github.com/d4mk123/sawarni/releases/latest).
+2. Double-click it (or drag it into the Claude Desktop window), then click **Install**.
+
+That's all: no Node.js or download of this repository needed. Your drawings are saved in `Documents/Sawarni`;
+you can change the folder in **Settings → Extensions → Sawarni**.
+
+### Claude Code (Windows, Mac, Linux)
+
+In Claude Code, run:
+
+```
+/plugin install sawarni --marketplace d4mk123/sawarni
+```
+
+This adds the Sawarni drawing tools and skill. It needs [Node.js 18 or newer](https://nodejs.org).
+Drawings made this way are saved in `Documents/Sawarni`.
+
+(Older Claude Code versions: `/plugin marketplace add d4mk123/sawarni`, then `/plugin install sawarni@sawarni`.)
+
+**Already running Sawarni from this folder?** Claude uses the Sawarni that is already open, with its `diagrams/` folder.
+The skill alone (without the tools) can still be installed with `install-claude-skill.bat` / `./install-claude-skill.sh`.
+
+### Not supported: claude.ai in the browser and the mobile apps
+
+Those can only connect to servers on the internet, and Sawarni deliberately runs only on your own computer.
+
+### Tools Claude gets
+
+| Tool | What it does |
+|---|---|
+| `write_diagram` | Create or update a diagram (Mermaid or Excalidraw JSON), then return a render report and preview image |
+| `read_diagram`, `list_diagrams` | Read a diagram, including your own edits, or list them |
+| `get_preview` | See how a diagram looks right now |
+| `list_versions`, `save_version`, `restore_version` | Version history |
+| `open_sawarni` | Start Sawarni and open its window |
+| `drawing_guide` | Formats, styles and layout rules |
+
+Untick **"Open diagrams from Claude Code automatically"** in the Diagrams panel if you don't want Claude to switch your view.
 
 ## Security
 
@@ -196,6 +232,7 @@ window and local tools such as Claude Code or `curl` can read or change your dra
 | "Port 5000 is already in use" | Another program uses port 5000. Start on another port: `start-sawarni.bat 5050` (Windows, from a terminal) or `./start-sawarni.sh 5050` (Linux). |
 | It opens in a normal browser tab | No Edge/Chrome/Chromium/Brave was found. Install one, or keep using the tab. On Linux you can name your browser: `SAWARNI_BROWSER=vivaldi ./start-sawarni.sh`. |
 | Nothing happens on Windows | Open the folder, right-click `start-sawarni.bat`, choose **Properties**, and click **Unblock** if it's there. Check `server.log` for errors. |
+| Claude says it can't reach Sawarni | Make sure nothing else uses port 5000, or set another port in the extension settings (Claude Desktop). |
 | Linux: "Permission denied" | Run `chmod +x *.sh` in the Sawarni folder, or start with `bash start-sawarni.sh`. |
 
 Server messages are written to `server.log` in the Sawarni folder.
@@ -209,7 +246,10 @@ server.js                 local server, no dependencies
 launcher.ps1              Windows launcher (used by start-sawarni.bat and the shortcut)
 start-sawarni.bat / .sh   start Sawarni (Windows / Linux)
 create-desktop-shortcut.* add a shortcut (Windows / Linux)
-install-claude-skill.*    optional Claude Code skill
+install-claude-skill.*    optional Claude Code skill (without the tools)
+mcp/server.js             MCP server: the drawing tools for Claude
+manifest.json             Claude Desktop extension manifest (packed into sawarni.mcpb)
+.claude-plugin/           Claude Code plugin and marketplace
 diagrams/                 your drawings (two examples included)
 ```
 

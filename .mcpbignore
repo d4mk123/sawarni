@@ -1,0 +1,12 @@
+# Only the server, the prebuilt app and the MCP server go into sawarni.mcpb
+source/
+diagrams/
+dist/
+.claude-plugin/
+.github/
+*.bat
+*.sh
+*.ps1
+*.ico
+server.log*
+.gitattributes
