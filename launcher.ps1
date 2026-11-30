@@ -2,9 +2,16 @@
 # Starts the local server (if not already running), waits until it answers, then opens the
 # app in its own desktop window (Edge/Chrome "app mode": no tabs, no address bar) instead of
 # a normal browser tab. Closing the window stops the server it started.
-#   launcher.ps1 [-Port 5000]                 open Sawarni
-#   launcher.ps1 -CreateShortcut [-ShortcutDir] put a "Sawarni" shortcut on the Desktop
-param([int]$Port = 5000, [switch]$CreateShortcut, [string]$ShortcutDir = [Environment]::GetFolderPath("Desktop"))
+#   launcher.ps1 [-Port 5000] [-DiagramsDir <folder>]   open Sawarni (drawings in <folder>, default: diagrams\ here)
+#   launcher.ps1 -CreateShortcut [-ShortcutDir <dir>] [-DiagramsDir <folder>]
+#                                                       put a "Sawarni" shortcut on the Desktop
+# Tip: -DiagramsDir "$HOME\Documents\Sawarni" uses the same folder as Sawarni in Claude Desktop / Claude Code.
+param(
+  [int]$Port = 5000,
+  [string]$DiagramsDir = $env:SAWARNI_DIAGRAMS_DIR,
+  [switch]$CreateShortcut,
+  [string]$ShortcutDir = [Environment]::GetFolderPath("Desktop")
+)
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -14,6 +21,7 @@ if ($CreateShortcut) {
   $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
   $s.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
   $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Root\launcher.ps1`""
+  if ($DiagramsDir) { $s.Arguments += " -DiagramsDir `"$DiagramsDir`"" }
   $s.WorkingDirectory = $Root
   $s.WindowStyle = 7  # minimized, so no console flashes up
   $icon = Join-Path $Root "sawarni.ico"
@@ -45,6 +53,7 @@ $server = $null
 if (-not (Test-Sawarni)) {
   $node = Get-Command node -ErrorAction SilentlyContinue
   if (-not $node) { Show-Error "Node.js was not found. Install it from https://nodejs.org and try again."; exit 1 }
+  if ($DiagramsDir) { $env:DIAGRAMS_DIR = $DiagramsDir }  # inherited by the server
   $server = Start-Process -FilePath $node.Source -ArgumentList "`"$Root\server.js`"", $Port `
     -WorkingDirectory $Root -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput $LogFile -RedirectStandardError "$LogFile.err"

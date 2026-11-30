@@ -198,6 +198,9 @@ Drawings made this way are saved in `Documents/Sawarni`.
 (Older Claude Code versions: `/plugin marketplace add d4mk123/sawarni`, then `/plugin install sawarni@sawarni`.)
 
 **Already running Sawarni from this folder?** Claude uses the Sawarni that is already open, with its `diagrams/` folder.
+To use one folder for everything on Windows, point your shortcut at the same folder Claude uses: in PowerShell, run
+`.\launcher.ps1 -CreateShortcut -DiagramsDir "$HOME\Documents\Sawarni"` in the Sawarni folder
+(or set the environment variable `SAWARNI_DIAGRAMS_DIR`).
 The skill alone (without the tools) can still be installed with `install-claude-skill.bat` / `./install-claude-skill.sh`.
 
 ### Not supported: claude.ai in the browser and the mobile apps
