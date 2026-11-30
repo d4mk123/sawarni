@@ -1,0 +1,223 @@
+// Sawarni - local server. No dependencies, Node 18+.
+// Serves the app from ./app and the drawings in ./diagrams, with a small API for Claude Code.
+"use strict";
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+
+const ROOT = __dirname;
+const APP = path.join(ROOT, "app");
+const DIAGRAMS = path.resolve(process.env.DIAGRAMS_DIR || path.join(ROOT, "diagrams"));
+const PREVIEWS = path.join(DIAGRAMS, ".previews");
+const TRASH = path.join(DIAGRAMS, ".trash");
+const LIBRARY = path.join(DIAGRAMS, ".library.excalidrawlib");
+const PORT = Number(process.env.PORT || process.argv[2] || 5000);
+const EXTS = [".excalidraw", ".mmd", ".json"];
+
+for (const d of [DIAGRAMS, PREVIEWS, TRASH]) fs.mkdirSync(d, { recursive: true });
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
+  ".css": "text/css", ".json": "application/json", ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2",
+  ".woff": "font/woff", ".ttf": "font/ttf", ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8",
+  ".excalidraw": "application/json", ".mmd": "text/plain; charset=utf-8", ".excalidrawlib": "application/json",
+};
+
+// ---------- helpers ----------
+const send = (res, code, body, type = "application/json") => {
+  const data = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body, null, 2);
+  res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store" });
+  res.end(data);
+};
+const readBody = (req, limit = 50 * 1024 * 1024) =>
+  new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on("data", (c) => { size += c.length; if (size > limit) { reject(new Error("too large")); req.destroy(); } else chunks.push(c); });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+// Names are plain file names inside diagrams/ (no folders). Missing extension => .excalidraw
+function cleanName(raw) {
+  let n = decodeURIComponent(raw || "").trim();
+  if (!n || n.includes("/") || n.includes("\\") || n.startsWith(".") || /[<>:"|?*\x00-\x1f]/.test(n)) return null;
+  if (!EXTS.includes(path.extname(n).toLowerCase())) n += ".excalidraw";
+  return n;
+}
+const atomicWrite = (file, data) => {
+  const tmp = file + ".tmp-" + process.pid + "-" + Date.now();
+  fs.writeFileSync(tmp, data);
+  try {
+    fs.renameSync(tmp, file);
+  } catch {
+    // Windows: the target can be briefly locked (antivirus, sync tools). Fall back to a direct write.
+    fs.writeFileSync(file, data);
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+};
+const previewFile = (name) => path.join(PREVIEWS, name + ".png");
+const statusFile = (name) => path.join(PREVIEWS, name + ".status.json");
+function readStatus(name) {
+  try { return JSON.parse(fs.readFileSync(statusFile(name), "utf8")); } catch { return null; }
+}
+function listDiagrams() {
+  return fs.readdirSync(DIAGRAMS, { withFileTypes: true })
+    .filter((e) => e.isFile() && !e.name.startsWith(".") && EXTS.includes(path.extname(e.name).toLowerCase()))
+    .map((e) => {
+      const st = fs.statSync(path.join(DIAGRAMS, e.name));
+      let previewMtime = 0;
+      try { previewMtime = fs.statSync(previewFile(e.name)).mtimeMs; } catch {}
+      return { name: e.name, size: st.size, mtime: st.mtimeMs, preview: previewMtime ? `/api/diagrams/${encodeURIComponent(e.name)}/preview.png` : null, previewUpToDate: previewMtime >= st.mtimeMs };
+    })
+    .sort((a, b) => b.mtime - a.mtime);
+}
+
+// ---------- live events (Server-Sent Events) ----------
+const clients = new Set();
+const recentWrites = new Map(); // name -> {source, at}
+function broadcast(event) {
+  const line = `data: ${JSON.stringify(event)}\n\n`;
+  for (const c of clients) c.write(line);
+}
+const pending = new Map();
+fs.watch(DIAGRAMS, (_ev, filename) => {
+  if (!filename) return;
+  const name = filename.toString();
+  if (name.startsWith(".") || name.includes(".tmp-") || !EXTS.includes(path.extname(name).toLowerCase())) return;
+  clearTimeout(pending.get(name));
+  pending.set(name, setTimeout(() => {
+    pending.delete(name);
+    const w = recentWrites.get(name);
+    const source = w && Date.now() - w.at < 2000 ? w.source : "external";
+    const exists = fs.existsSync(path.join(DIAGRAMS, name));
+    broadcast({ type: exists ? "changed" : "removed", name, source });
+  }, 150));
+});
+
+// ---------- API ----------
+async function api(req, res, parts) {
+  // parts: ['api', ...]
+  const [, resource, rawName, sub] = parts;
+  const method = req.method;
+
+  if (resource === "status" && method === "GET") {
+    return send(res, 200, { ok: true, port: PORT, diagramsDir: DIAGRAMS, browserTabsOpen: clients.size });
+  }
+  if (resource === "events" && method === "GET") {
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+    res.write(`data: ${JSON.stringify({ type: "hello" })}\n\n`);
+    clients.add(res);
+    const ping = setInterval(() => res.write(": ping\n\n"), 25000);
+    req.on("close", () => { clearInterval(ping); clients.delete(res); });
+    return;
+  }
+  if (resource === "library") {
+    if (method === "GET") return fs.existsSync(LIBRARY) ? send(res, 200, fs.readFileSync(LIBRARY)) : send(res, 200, { type: "excalidrawlib", version: 2, libraryItems: [] });
+    if (method === "PUT") { atomicWrite(LIBRARY, await readBody(req)); return send(res, 200, { ok: true }); }
+  }
+  if (resource === "open" && method === "POST") {
+    const name = cleanName(rawName);
+    if (!name || !fs.existsSync(path.join(DIAGRAMS, name))) return send(res, 404, { error: "not found" });
+    broadcast({ type: "open", name });
+    return send(res, 200, { ok: true, browserTabsOpen: clients.size });
+  }
+  if (resource !== "diagrams") return send(res, 404, { error: "unknown endpoint" });
+
+  if (!rawName) {
+    if (method === "GET") return send(res, 200, listDiagrams());
+    return send(res, 405, { error: "method not allowed" });
+  }
+  const name = cleanName(rawName);
+  if (!name) return send(res, 400, { error: "invalid name" });
+  const file = path.join(DIAGRAMS, name);
+  const source = req.headers["x-studio-client"] || "api";
+
+  if (sub === "preview.png") {
+    if (method === "GET") return fs.existsSync(previewFile(name)) ? send(res, 200, fs.readFileSync(previewFile(name)), "image/png") : send(res, 404, { error: "no preview yet - open the app in a browser (it renders previews automatically)" });
+    if (method === "PUT") { atomicWrite(previewFile(name), await readBody(req)); return send(res, 200, { ok: true }); }
+  }
+  if (sub === "status") {
+    if (method === "GET") {
+      if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
+      const st = readStatus(name); const mtime = fs.statSync(file).mtimeMs;
+      return send(res, 200, st ? { ...st, upToDate: st.fileMtime >= mtime - 1 } : { rendered: false, note: "Not rendered yet. Is the app open in a browser?", browserTabsOpen: clients.size });
+    }
+    if (method === "PUT") {
+      const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      let fileMtime = 0; try { fileMtime = fs.statSync(file).mtimeMs; } catch {}
+      atomicWrite(statusFile(name), JSON.stringify({ ...body, rendered: true, renderedAt: new Date().toISOString(), fileMtime }, null, 2));
+      return send(res, 200, { ok: true });
+    }
+  }
+  if (sub === "rename" && method === "POST") {
+    const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    const to = cleanName(body.to);
+    if (!to) return send(res, 400, { error: "invalid new name" });
+    if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
+    if (fs.existsSync(path.join(DIAGRAMS, to))) return send(res, 409, { error: "a diagram with that name already exists" });
+    fs.renameSync(file, path.join(DIAGRAMS, to));
+    for (const [a, b] of [[previewFile(name), previewFile(to)], [statusFile(name), statusFile(to)]]) { try { fs.renameSync(a, b); } catch {} }
+    broadcast({ type: "renamed", from: name, to, source });
+    return send(res, 200, { ok: true, name: to });
+  }
+  if (sub) return send(res, 404, { error: "unknown endpoint" });
+
+  if (method === "GET") {
+    if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
+    return send(res, 200, fs.readFileSync(file), TYPES[path.extname(name).toLowerCase()] || "text/plain");
+  }
+  if (method === "PUT" || method === "POST") {
+    const body = await readBody(req);
+    if (path.extname(name).toLowerCase() !== ".mmd") {
+      try { JSON.parse(body.toString("utf8")); } catch (e) { return send(res, 400, { error: "body is not valid JSON: " + e.message }); }
+    }
+    recentWrites.set(name, { source, at: Date.now() });
+    atomicWrite(file, body);
+    if (req.url.includes("open=1")) broadcast({ type: "open", name });
+    return send(res, 200, { ok: true, name, url: `http://localhost:${PORT}/#${encodeURIComponent(name)}`, browserTabsOpen: clients.size });
+  }
+  if (method === "DELETE") {
+    if (!fs.existsSync(file)) return send(res, 404, { error: "not found" });
+    // Never hard-delete: move to diagrams/.trash
+    fs.renameSync(file, path.join(TRASH, `${Date.now()}-${name}`));
+    return send(res, 200, { ok: true, movedTo: ".trash" });
+  }
+  return send(res, 405, { error: "method not allowed" });
+}
+
+// ---------- static files ----------
+function serveStatic(req, res) {
+  const p = decodeURIComponent(req.url.split("?")[0]);
+  let file = path.normalize(path.join(APP, p));
+  if (!file.startsWith(APP)) return send(res, 403, "forbidden", "text/plain");
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(APP, "index.html");
+  // Always revalidate (cheap on localhost) so edits to files in app\ show up without clearing caches.
+  const mtime = fs.statSync(file).mtime.toUTCString();
+  if (req.headers["if-modified-since"] === mtime) { res.writeHead(304, { "Cache-Control": "no-cache", "Last-Modified": mtime }); return res.end(); }
+  res.writeHead(200, {
+    "Content-Type": TYPES[path.extname(file).toLowerCase()] || "application/octet-stream",
+    "Cache-Control": "no-cache",
+    "Last-Modified": mtime,
+  });
+  fs.createReadStream(file).pipe(res);
+}
+
+http.createServer((req, res) => {
+  const parts = req.url.split("?")[0].split("/").filter(Boolean);
+  if (parts[0] === "api") {
+    api(req, res, parts).catch((e) => { console.error(e); if (!res.headersSent) send(res, 500, { error: String(e.message || e) }); });
+  } else serveStatic(req, res);
+})
+  .listen(PORT, "127.0.0.1", () => {
+    console.log("");
+    console.log("  Sawarni is running");
+    console.log(`  App:       http://localhost:${PORT}`);
+    console.log(`  Diagrams:  ${DIAGRAMS}`);
+    console.log(`  API:       http://localhost:${PORT}/api/status`);
+    console.log("  Close this window (or press Ctrl+C) to stop.");
+    console.log("");
+  })
+  .on("error", (e) => {
+    console.error(e.code === "EADDRINUSE" ? `Port ${PORT} is already in use (is Sawarni already running?). Try another port, e.g. start-sawarni.bat 5050 or ./start-sawarni.sh 5050` : e);
+    process.exit(1);
+  });

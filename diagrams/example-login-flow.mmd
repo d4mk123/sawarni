@@ -1,0 +1,4 @@
+flowchart LR
+  U[User] --> L{Logged in?}
+  L -- yes --> D[Dashboard]
+  L -- no --> F[Login form] --> A[Auth API] --> D

@@ -1,0 +1,113 @@
+{
+  "type": "excalidraw",
+  "elements": [
+    {
+      "type": "text",
+      "x": 0,
+      "y": -70,
+      "text": "Checkout service",
+      "fontSize": 28
+    },
+    {
+      "type": "rectangle",
+      "id": "web",
+      "x": 0,
+      "y": 0,
+      "width": 200,
+      "height": 80,
+      "backgroundColor": "#a5d8ff",
+      "fillStyle": "solid",
+      "roundness": {
+        "type": 3
+      },
+      "label": {
+        "text": "Web app"
+      }
+    },
+    {
+      "type": "rectangle",
+      "id": "api",
+      "x": 360,
+      "y": 0,
+      "width": 200,
+      "height": 80,
+      "backgroundColor": "#b2f2bb",
+      "fillStyle": "solid",
+      "roundness": {
+        "type": 3
+      },
+      "label": {
+        "text": "API"
+      }
+    },
+    {
+      "type": "ellipse",
+      "id": "db",
+      "x": 360,
+      "y": 180,
+      "width": 200,
+      "height": 90,
+      "backgroundColor": "#ffec99",
+      "fillStyle": "solid",
+      "label": {
+        "text": "Postgres"
+      }
+    },
+    {
+      "type": "diamond",
+      "id": "ok",
+      "x": 720,
+      "y": 0,
+      "width": 160,
+      "height": 100,
+      "label": {
+        "text": "Valid?"
+      }
+    },
+    {
+      "type": "arrow",
+      "x": 0,
+      "y": 0,
+      "start": {
+        "id": "web"
+      },
+      "end": {
+        "id": "api"
+      },
+      "label": {
+        "text": "HTTPS"
+      }
+    },
+    {
+      "type": "arrow",
+      "x": 0,
+      "y": 0,
+      "start": {
+        "id": "api"
+      },
+      "end": {
+        "id": "db"
+      },
+      "strokeStyle": "dashed"
+    },
+    {
+      "type": "arrow",
+      "x": 0,
+      "y": 0,
+      "start": {
+        "id": "api"
+      },
+      "end": {
+        "id": "ok"
+      }
+    },
+    {
+      "type": "frame",
+      "children": [
+        "api",
+        "db"
+      ],
+      "name": "Backend"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+# Runtime logs
+server.log
+server.log.err
+
+# Your own drawings stay on your computer: only the examples are part of the repo
+diagrams/*
+!diagrams/example-architecture.excalidraw
+!diagrams/example-login-flow.mmd
+
+# Build
+source/node_modules/
+source/dist/
+source/public/fonts/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

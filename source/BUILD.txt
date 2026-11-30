@@ -1,0 +1,8 @@
+Source of the Sawarni web app. You only need this to change the app; the prebuilt version is in ..\app.
+
+Rebuild (Node.js 18+):
+  cd source
+  npm install --legacy-peer-deps
+  copy the folder node_modules/@excalidraw/excalidraw/dist/prod/fonts into public/fonts
+  npx vite build
+  replace ../app with the new dist/ folder
